@@ -17,15 +17,29 @@ import (
 	"github.com/hashicorp/yamux"
 	"linkx.local/cloud/fabric"
 	"linkx.local/direct/internal/easytier"
+	"linkx.local/direct/internal/servicequic"
 )
 
 const networkIdle = 5 * time.Minute
 const networkSetup = 25 * time.Second
 const admissionWait = 30 * time.Second
 
+// The grant/lease lifecycle is identical on both stream transports.
+type serviceSession interface {
+	Accept() (net.Conn, error)
+	Close() error
+	CloseChan() <-chan struct{}
+	IsClosed() bool
+	NumStreams() int
+}
+
 // Both slots are protected by manager.mu. Never share an instance across
 // peers or grant directions, even when addresses and service IDs coincide.
 type demandNetwork struct {
+	useQUIC                 bool
+	offers                  chan socketOffer
+	sent                    uint64 // owned by run, one negotiation at a time
+	received                uint64 // guarded by manager.mu
 	pressure                atomic.Bool
 	seedCancel              context.CancelFunc
 	parked                  bool
@@ -43,7 +57,7 @@ type demandNetwork struct {
 	cancel                  context.CancelFunc
 	request, name, key      string
 	ready                   chan struct{}
-	mux                     *yamux.Session
+	mux                     serviceSession
 	packets                 easytier.PacketFactory
 	refs                    int
 	idleSince               time.Time
@@ -81,7 +95,7 @@ func (l *link) newDemand(host bool, request string) *demandNetwork {
 	if !host {
 		l.warmTried = true
 	}
-	n := &demandNetwork{began: time.Now(), l: l, host: host, request: request, ctx: ctx, cancel: cancel, ready: make(chan struct{})}
+	n := &demandNetwork{offers: make(chan socketOffer, 2), began: time.Now(), l: l, host: host, request: request, ctx: ctx, cancel: cancel, ready: make(chan struct{})}
 	*n.slot() = n
 	return n
 }
@@ -90,12 +104,54 @@ func (l *link) canUse(id string, gen uint64) bool {
 	return l.admitting(time.Now()) && l.ctx.Err() == nil && i >= 0 && !l.m.cfg.RemoteOff && !l.m.cfg.Peers[i].NoAccess && slices.ContainsFunc(l.remote, func(s service) bool { return s.ID == id && s.Generation == gen && gen != 0 })
 }
 
+// Setup records travel over the mutually authenticated, ordered control
+// channel. Neither side may supply an address, a hostname or a network key.
+type socketOffer struct {
+	Step  uint64 `json:"step"`
+	Value uint16 `json:"value"`
+}
+
+func (n *demandNetwork) exchangeOffer(ctx context.Context, value uint16) (uint16, error) {
+	kind := "visitor-socket-v1"
+	if n.host {
+		kind = "host-socket-v1"
+	}
+	n.sent++
+	n.l.send(message{Kind: kind, ID: n.request, Offer: &socketOffer{Step: n.sent, Value: value}})
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case peer := <-n.offers:
+		if peer.Step != n.sent {
+			return 0, invalidCode
+		}
+		return peer.Value, nil
+	}
+}
+
 // Called only after mutual authentication, with the manager lock held.
 func (l *link) demandMessage(v message) error {
 	if !validKey(v.ID) {
 		return invalidCode
 	}
 	switch v.Kind {
+	case "host-socket-v1", "visitor-socket-v1":
+		n := l.inbound
+		if v.Kind == "host-socket-v1" {
+			n = l.outbound
+		}
+		if n == nil || n.request != v.ID {
+			return nil
+		}
+		if !n.useQUIC || v.Offer == nil || v.Offer.Step != n.received+1 {
+			return invalidCode
+		}
+		select {
+		case n.offers <- *v.Offer:
+			n.received++
+		default:
+			return invalidCode
+		}
 	case "wake-v1":
 		g := l.grants[v.Key]
 		if !l.admitting(time.Now()) || g == nil || g.ctx.Err() != nil || v.Name != strconv.FormatUint(g.generation, 10) || l.inbound != nil {
@@ -108,6 +164,7 @@ func (l *link) demandMessage(v message) error {
 			return err
 		}
 		n := l.newDemand(true, v.ID)
+		n.useQUIC = v.QUIC
 		n.name, n.key = name, key
 		go n.run(g)
 	case "admit-v1":
@@ -118,6 +175,7 @@ func (l *link) demandMessage(v message) error {
 		if n.name != "" || v.Name != mac(l.sessionKeys.name, []byte("network/"+l.peerID+"/"+v.ID)) || !validKey(v.Key) {
 			return invalidCode
 		}
+		n.useQUIC = v.QUIC
 		n.name, n.key = v.Name, v.Key
 		go n.run(nil)
 	case "withdraw-v1":
@@ -209,7 +267,7 @@ func (n *demandNetwork) run(granted *grant) {
 			m.mu.Unlock()
 			return
 		}
-		l.send(message{Kind: "admit-v1", ID: n.request, Name: n.name, Key: n.key})
+		l.send(message{Kind: "admit-v1", QUIC: n.useQUIC, ID: n.request, Name: n.name, Key: n.key})
 		m.mu.Unlock()
 	}
 	reason = "启动独立网络失败"
@@ -242,7 +300,9 @@ func (n *demandNetwork) run(granted *grant) {
 		m.mu.Lock()
 		if !n.current() {
 			m.mu.Unlock()
-			raw.Close()
+			if raw != nil {
+				raw.Close()
+			}
 			mux.Close()
 			return
 		}
@@ -284,7 +344,9 @@ func (n *demandNetwork) run(granted *grant) {
 		}
 		m.mu.Unlock()
 		// Unblock stalled TLS reads and writes before joining yamux.
-		raw.Close()
+		if raw != nil {
+			raw.Close()
+		}
 		mux.Close()
 		if !repair {
 			return
@@ -293,9 +355,29 @@ func (n *demandNetwork) run(granted *grant) {
 	}
 }
 
-func (n *demandNetwork) authenticate(ctx context.Context, pair easytier.Pair) (*yamux.Session, net.Conn, string) {
+func (n *demandNetwork) authenticate(ctx context.Context, pair easytier.Pair) (serviceSession, net.Conn, string) {
 	l := n.l
 	begin := time.Now()
+	l.m.mu.Lock()
+	cfg := peerTLS(l.sessionKeys.local, l.sessionKeys.remote)
+	l.m.mu.Unlock()
+	if n.useQUIC {
+		q, err := servicequic.Establish(ctx, n.host, n.packets, cfg, deviceFlows, func(v uint16) (uint16, error) { return n.exchangeOffer(ctx, v) })
+		l.perf.quicSetup.record(begin)
+		if err != nil || ctx.Err() != nil {
+			if q != nil {
+				q.Close()
+			}
+			return nil, nil, "业务传输协商中断"
+		}
+		if q != nil {
+			n.rtt.Store(max(1, q.RTT().Milliseconds()))
+			return q, nil, ""
+		}
+		l.perf.quicFallbacks.Add(1)
+		l.event("虚拟数据报通道未就绪，已协商使用加密 TCP")
+		begin = time.Now()
+	}
 	raw, err := pair.Connect(ctx)
 	l.perf.connect.record(begin)
 	if err != nil {
@@ -304,9 +386,6 @@ func (n *demandNetwork) authenticate(ctx context.Context, pair easytier.Pair) (*
 	stop := context.AfterFunc(ctx, func() { raw.Close() })
 	defer stop()
 	begin = time.Now()
-	l.m.mu.Lock()
-	cfg := peerTLS(l.sessionKeys.local, l.sessionKeys.remote)
-	l.m.mu.Unlock()
 	cfg.NextProtos = []string{"linkx-service-v5"}
 	var secure *tls.Conn
 	if n.host {
@@ -360,7 +439,7 @@ func (r dropReason) label() string {
 	}
 	return "已停止"
 }
-func (n *demandNetwork) monitor(pair easytier.Pair, mux *yamux.Session) dropReason {
+func (n *demandNetwork) monitor(pair easytier.Pair, mux serviceSession) dropReason {
 	l := n.l
 	m := l.m
 	tick := time.NewTicker(3 * time.Second)
@@ -386,13 +465,18 @@ func (n *demandNetwork) monitor(pair easytier.Pair, mux *yamux.Session) dropReas
 			if n.ctx.Err() != nil {
 				return ""
 			}
-			elapsed, e := mux.Ping()
+			if q, ok := mux.(*servicequic.Session); ok {
+				n.rtt.Store(max(1, q.RTT().Milliseconds()))
+				continue
+			}
+			tcp := mux.(*yamux.Session)
+			elapsed, e := tcp.Ping()
 			if errors.Is(e, yamux.ErrTimeout) || errors.Is(e, yamux.ErrConnectionWriteTimeout) {
 				l.perf.probeMiss.Add(1)
 				if n.ctx.Err() != nil {
 					return ""
 				}
-				elapsed, e = mux.Ping()
+				elapsed, e = tcp.Ping()
 				if e != nil {
 					return "timeout"
 				}
@@ -488,7 +572,7 @@ func (n *demandNetwork) release() {
 	n.idleSince = time.Now()
 }
 func (n *demandNetwork) accept() { n.acceptOn(n.mux) }
-func (n *demandNetwork) acceptOn(mux *yamux.Session) {
+func (n *demandNetwork) acceptOn(mux serviceSession) {
 	// Accept sends a window update before handing us the stream. A write
 	// timeout can leave the session responsive to Ping with no acceptor.
 	// Retire exactly this generation so monitor can recover on the same pair.
@@ -611,7 +695,13 @@ func (l *link) openDemand(parent context.Context, id string, gen uint64) (net.Co
 		if mux == nil {
 			continue
 		}
-		c, err := openMux(ctx, mux)
+		var c net.Conn
+		var err error
+		if q, ok := mux.(*servicequic.Session); ok {
+			c, err = q.OpenContext(ctx)
+		} else {
+			c, err = openMux(ctx, mux.(*yamux.Session))
+		}
 		m.mu.Lock()
 		valid := n.current() && l.canUse(id, gen) && ctx.Err() == nil
 		changed := n.mux != mux

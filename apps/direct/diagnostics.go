@@ -1,9 +1,10 @@
 package main
 
 import (
-	"linkx.local/direct/internal/easytier"
-
 	"time"
+
+	"linkx.local/direct/internal/easytier"
+	"linkx.local/direct/internal/servicequic"
 )
 
 // Sent only inside an authenticated, paired control connection. No addresses,
@@ -74,6 +75,12 @@ func (l *link) localReport() pathReport {
 		d.Diagnostics = n.stats
 		d.Startup = n.startup
 		t := n.trace
+		if n.mux != nil {
+			t.Protocol = "tcp"
+			if _, ok := n.mux.(*servicequic.Session); ok {
+				t.Protocol = "quic"
+			}
+		}
 		if n.host {
 			d.Inbound = &t
 		} else {
@@ -116,6 +123,7 @@ type natSample struct {
 	TCP string `json:"tcp"`
 }
 type nativeTrace struct {
+	Protocol string          `json:"protocol,omitempty"`
 	DirectMS int64           `json:"directMS,omitempty"`
 	Events   easytier.Events `json:"events"`
 	History  []natSample     `json:"history,omitempty"`
@@ -124,6 +132,9 @@ type nativeTrace struct {
 func (t *nativeTrace) valid() bool {
 	if t == nil {
 		return true
+	}
+	if t.Protocol != "" && t.Protocol != "tcp" && t.Protocol != "quic" {
+		return false
 	}
 	if t.DirectMS < 0 || len(t.History) > 8 {
 		return false

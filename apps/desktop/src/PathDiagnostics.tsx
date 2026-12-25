@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Copy, Check } from "lucide-react";
 
 type Trace = {
+  protocol?: "quic" | "tcp";
   directMS?: number;
   history?: { ms: number; udp: string; tcp: string }[];
   events: [number, number][];
@@ -16,6 +17,7 @@ type PerformanceReport = {
   compressedFrames: number;
   failedOpens: number; switches: number; openCount: number;
   signalMS: number;
+  quicSetupMS?: number; quicFallbacks?: number;
   engineMS: number; connectMS: number; verifyMS: number;
   openMS: number; resolveMS: number; dialMS: number; firstMS: number;
 };
@@ -97,8 +99,10 @@ function performanceRows(p?: PerformanceReport, s?: PathReport["startup"], showS
       ["底层路径接入", elapsed(s?.pathMS)],
       ["首条接入路径", ["—", "UDP", "TCP", "地址直连"][s?.origin ?? 0] ?? "—"],
     ] : []),
-    ["建立通道", elapsed(p?.connectMS)],
-    ["身份与往返验证", elapsed(p?.verifyMS)],
+    ["QUIC 协商与认证", elapsed(p?.quicSetupMS)],
+    ["QUIC 回退到加密 TCP", p?.quicFallbacks == null ? "—" : p.quicFallbacks + " 次"],
+    ["虚拟 TCP 建连", elapsed(p?.connectMS)],
+    ["TCP 身份与往返验证", elapsed(p?.verifyMS)],
     ["业务通道等待", elapsed(p?.openMS)],
     ["共享目标检查", elapsed(p?.resolveMS)],
     ["连接目标", elapsed(p?.dialMS)],
@@ -123,18 +127,26 @@ function performanceRows(p?: PerformanceReport, s?: PathReport["startup"], showS
   ];
 }
 
+function businessProtocol(d: PathReport) {
+  const name = (p?: Trace["protocol"]) => p === "quic" ? "QUIC" : p === "tcp" ? "加密 TCP" : "";
+  const out = name(d.outbound?.protocol), incoming = name(d.inbound?.protocol);
+  if (out && incoming && out !== incoming) return `访问 ${out} · 共享 ${incoming}`;
+  return out || incoming || "—";
+}
+
 function diagnosticRows(d: PathReport) {
   const active = d.stage !== "idle" && d.stage !== "joining";
   return [
     ["当前阶段", stages[d.stage] || "等待更新"],
+    ["业务传输", businessProtocol(d)],
     ["业务通道中断", d.drops == null ? "—" : d.drops + " 次"],
     ["最近中断原因", d.lastDrop ? ({closed:"业务会话关闭", timeout:"心跳复核失败", io:"心跳连接中断"}[d.lastDrop] || "—") : "—"],
     ["授权同步就绪", elapsed(d.onlineMS)],
     ["首次观察到直连", elapsed(d.directMS)],
     ["UDP NAT", active ? nat[d.udp] || "未判定" : "—"],
     ["TCP NAT", active ? nat[d.tcp] || "未判定" : "—"],
-    ["业务通道拨号", active && d.attempts != null ? d.attempts + " 次" : "—"],
-    ["通道反馈", !active ? "—" : d.code ? failures[d.code] || "未判定" : "暂无异常"],
+    ["虚拟 TCP 拨号", active && d.attempts != null ? d.attempts + " 次" : "—"],
+    ["虚拟 TCP 反馈", !active || !d.attempts ? "—" : d.code ? failures[d.code] || "未判定" : "暂无异常"],
   ];
 }
 
@@ -145,7 +157,7 @@ export function PathDiagnostics({ local, remote, summary }: {
   const hint = local.frozen ? "授权同步中断，已暂停新访问。恢复后将重新核对授权。"
       : local.stage === "idle" ? "设备在线。访问已授权服务时会自动建立通道。"
       : local.stage === "joining" ? "正在建立独立通道，完成后会继续本次访问。"
-      : "服务路径由网络组件自动选择。授权同步使用独立的加密连接。";
+      : "服务路径由网络组件自动选择。直连只表示传输路径，服务响应请看首字节和开流失败记录。";
   const left = diagnosticRows(local);
   const right = remote && diagnosticRows(remote);
   const missing = "等待对端报告";

@@ -22,20 +22,22 @@ import (
 
 const streamPrefix = "linkx/5/service/"
 
-var clientVersion = "0.33.1"
+var clientVersion = "0.34.0"
 var errControlLost = errors.New("控制通道已断开")
 
 type message struct {
-	SharedDirect string      `json:"sharedDirect,omitempty"`
-	AccessDirect string      `json:"accessDirect,omitempty"`
-	Report       *pathReport `json:"pathReport,omitempty"`
-	Version      string      `json:"version,omitempty"`
-	Kind         string      `json:"kind"`
-	ID           string      `json:"id,omitempty"`
-	Name         string      `json:"name,omitempty"`
-	Key          string      `json:"key,omitempty"`
-	Services     []service   `json:"services,omitempty"`
-	Stamp        int64       `json:"stamp,omitempty"`
+	QUIC         bool         `json:"quic,omitempty"`
+	Offer        *socketOffer `json:"offer,omitempty"`
+	SharedDirect string       `json:"sharedDirect,omitempty"`
+	AccessDirect string       `json:"accessDirect,omitempty"`
+	Report       *pathReport  `json:"pathReport,omitempty"`
+	Version      string       `json:"version,omitempty"`
+	Kind         string       `json:"kind"`
+	ID           string       `json:"id,omitempty"`
+	Name         string       `json:"name,omitempty"`
+	Key          string       `json:"key,omitempty"`
+	Services     []service    `json:"services,omitempty"`
+	Stamp        int64        `json:"stamp,omitempty"`
 }
 type grant struct {
 	generation uint64
@@ -308,7 +310,7 @@ func (l *link) receive(v message, first bool) error {
 		return nil
 	}
 	switch v.Kind {
-	case "wake-v1", "admit-v1", "withdraw-v1", "leave-v1":
+	case "host-socket-v1", "visitor-socket-v1", "wake-v1", "admit-v1", "withdraw-v1", "leave-v1":
 		return l.demandMessage(v)
 	case "et-cert-v1":
 		return l.acceptPathCertificate(v.Key, time.Now())

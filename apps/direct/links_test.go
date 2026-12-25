@@ -12,6 +12,7 @@ import (
 	"linkx.local/direct/internal/easytier"
 	"linkx.local/direct/internal/netipc"
 	"linkx.local/direct/internal/netservice"
+	"linkx.local/direct/internal/servicequic"
 	"linkx.local/direct/internal/testnic"
 	"net"
 	"net/http"
@@ -243,6 +244,10 @@ func exerciseTransport(t *testing.T, relay bool, factory fabric.Factory, demand 
 		outbound := b.links[va.Self.ID].outbound
 		old := outbound.mux
 		b.mu.Unlock()
+		if _, ok := old.(*servicequic.Session); !ok {
+			t.Fatalf("expected QUIC, got %T", old)
+		}
+		t.Log("confirmed QUIC service streams", expected)
 		old.Close()
 		wait(b, func(v overview) bool { return v.Peers[0].LocalReport.Performance.Recovered > 0 })
 		wait(a, func(v overview) bool { return v.Peers[0].LocalReport.Performance.Recovered > 0 })

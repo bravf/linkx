@@ -19,6 +19,7 @@ config="$(python3 - "$dir" "$file" <<'PY'
 import json,sys,pathlib
 dir=pathlib.Path(sys.argv[1])
 resources={str(dir/n):n for n in [sys.argv[2],"EasyTier-LICENSE.txt","GPL-3.0.txt","NOTICE.txt","LinkX-EasyTier.patch"]}
+resources[str(pathlib.Path('quic-go-LICENSE.txt').resolve())] = 'quic-go-LICENSE.txt'
 if sys.argv[2].endswith('.dll'):
  resources.update(json.load(open('src-tauri/tauri.windows.conf.json'))['bundle']['resources'])
 print(json.dumps({'bundle':{'resources':resources}}))

@@ -14,6 +14,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -86,6 +87,12 @@ func soak(t *testing.T, mode string, host *manager, visitors []*manager, ready f
 	preview := os.Getenv("LINKX_SHORT_LOAD") == "1"
 	if preview {
 		duration = 10 * time.Second
+	} else if raw := os.Getenv("LINKX_LOAD_MINUTES"); raw != "" {
+		mins, e := strconv.Atoi(raw)
+		if e != nil || mins <= 0 || time.Duration(mins) > duration/time.Minute {
+			t.Fatal("invalid bounded load time")
+		}
+		duration = time.Duration(mins) * time.Minute
 	}
 	if mode == "busy" {
 		host.mu.Lock()
@@ -95,14 +102,15 @@ func soak(t *testing.T, mode string, host *manager, visitors []*manager, ready f
 	start := time.Now()
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	var failed, done int
+	var failed, done, overloaded int
 	var latencies = map[string][]time.Duration{}
 	sample := func() {
 		mu.Lock()
 		defer mu.Unlock()
 		var mem runtime.MemStats
 		runtime.ReadMemStats(&mem)
-		t.Logf("elapsed=%v online=%d/100 open=%d goroutines=%d heap=%d responses=%d failed=%d", time.Since(start).Round(time.Second), ready(), len(host.flows), runtime.NumGoroutine(), mem.HeapAlloc, done, failed)
+		fds, _ := os.ReadDir("/dev/fd")
+		t.Logf("elapsed=%v online=%d/100 open=%d goroutines=%d heap=%d fds=%d responses=%d failed=%d noFreeSlot=%d", time.Since(start).Round(time.Second), ready(), len(host.flows), runtime.NumGoroutine(), mem.HeapAlloc, len(fds), done, failed, overloaded)
 		for k, v := range latencies {
 			slices.Sort(v)
 			t.Logf("%s n=%d first byte p50=%v p95=%v", k, len(v), v[len(v)/2], v[(len(v)-1)*95/100])
@@ -144,6 +152,7 @@ func soak(t *testing.T, mode string, host *manager, visitors []*manager, ready f
 						})
 					default:
 						mu.Lock()
+						overloaded++
 						failed++
 						mu.Unlock()
 					}
@@ -179,6 +188,15 @@ func soak(t *testing.T, mode string, host *manager, visitors []*manager, ready f
 		}
 	}
 	wg.Wait()
+	if mode == "online" && duration >= time.Hour {
+		// Go through a new, mutually authenticated business handshake after
+		// the original certificates have expired, using the existing pairing.
+		if _, _, err := loadRequest(visitors[0], false); err != nil {
+			t.Error("first access after certificate renewal", err)
+		} else {
+			t.Log("verified service response after an hour online")
+		}
+	}
 	// The client can read Content-Length before the server processes the FIN.
 	drainUntil := time.Now().Add(15 * time.Second)
 	for {
@@ -196,6 +214,25 @@ func soak(t *testing.T, mode string, host *manager, visitors []*manager, ready f
 		time.Sleep(50 * time.Millisecond)
 	}
 	sample()
+	if mode != "online" {
+		counts := map[string]int{}
+		for i, v := range visitors[:30] {
+			v.mu.Lock()
+			l := v.links[v.cfg.Peers[0].ID]
+			proto := "missing"
+			if l != nil {
+				if report := l.localReport().Outbound; report != nil && report.Protocol != "" {
+					proto = report.Protocol
+				}
+				if failed > 0 && (proto == "missing" || l.perf.failures.Load() > 0) {
+					t.Logf("visitor %d transport=%s opens=%d waitFailures=%d events=%v", i, proto, l.perf.open.n.Load(), l.perf.openFailures.Load(), v.logs[:min(4, len(v.logs))])
+				}
+			}
+			counts[proto]++
+			v.mu.Unlock()
+		}
+		t.Log("final active transports", counts)
+	}
 	if failed != 0 || (mode != "online" && done == 0) {
 		t.Fail()
 	}

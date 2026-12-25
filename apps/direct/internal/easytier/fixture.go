@@ -70,3 +70,29 @@ func FixtureSeed(ctx context.Context, name string) (string, func(), error) {
 	}
 	return fmt.Sprintf("127.0.0.1:%d", port), inst.Close, nil
 }
+
+func Local(udp bool, ctx context.Context, path, digest, name, key string, host bool, p uint16) (Pair, error) {
+	if !load(path, digest) {
+		return nil, ErrUnavailable
+	}
+	return (&Engine{local: true, fixtureUDP: udp, listen: p}).start(ctx, host, name, key)
+}
+func Seed(ctx context.Context, path, digest, name, key string) (Pair, uint16, error) {
+	if !load(path, digest) {
+		return nil, 0, ErrUnavailable
+	}
+	s, err := (&Engine{coordinator: true}).start(ctx, false, name, key)
+	if err != nil {
+		return nil, 0, err
+	}
+	port, err := s.(*instance).seedPort(ctx)
+	if err != nil {
+		s.Close()
+		return nil, 0, err
+	}
+	return s, port, nil
+}
+func Leaf(ctx context.Context, host bool, name, key string, seed, direct uint16) (Pair, error) {
+	return (&Engine{local: true, seedPort: seed, listen: direct}).start(ctx, host, name, key)
+}
+func Route(p Pair) string { return (&assistedPair{Pair: p}).TargetPath() }

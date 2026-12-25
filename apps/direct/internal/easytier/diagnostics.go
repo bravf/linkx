@@ -103,6 +103,11 @@ type nativeError int
 
 func (e nativeError) Error() string { return fmt.Sprintf("直连通道错误 %d", int(e)) }
 
+// RoutePending identifies the native NoOverlayRoute and PathNotReady statuses.
+func RoutePending(err error) bool {
+	return errors.Is(err, nativeError(5)) || errors.Is(err, nativeError(6))
+}
+
 func ConnectFailure(err error) string {
 	switch err {
 	case ErrCoordination, ErrLocalJoin:

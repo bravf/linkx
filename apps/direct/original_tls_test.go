@@ -23,6 +23,10 @@ import (
 // The HTTPS origin itself listens on a real loopback socket. The client must
 // verify its certificate for the original hostname, not the numeric alias.
 func TestOriginalNamePreservesTLS(t *testing.T) {
+	t.Run("tcp", func(t *testing.T) { verifyTLSOrigin(t, false) })
+	t.Run("quic", func(t *testing.T) { verifyTLSOrigin(t, true) })
+}
+func verifyTLSOrigin(t *testing.T, quic bool) {
 	const name = "example.com"
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, r.TLS.ServerName+" "+r.Host)
@@ -37,19 +41,24 @@ func TestOriginalNamePreservesTLS(t *testing.T) {
 	a.links = map[string]*link{"b": ab}
 	b.links = map[string]*link{"a": ba}
 	ab.online, ba.online = true, true
-	x, y := net.Pipe()
+
 	var e error
 	out, in := ab.newDemand(false, "test"), ba.newDemand(true, "test")
-	out.mux, e = yamux.Client(x, nil)
-	if e != nil {
-		t.Fatal(e)
+	if quic {
+		out.mux, in.mux = negotiatedPair(t, "quic")
+	} else {
+		x, y := net.Pipe()
+		out.mux, e = yamux.Client(x, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer out.mux.Close()
+		in.mux, e = yamux.Server(y, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer in.mux.Close()
 	}
-	defer out.mux.Close()
-	in.mux, e = yamux.Server(y, nil)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer in.mux.Close()
 	close(out.ready)
 	close(in.ready)
 	go in.accept()

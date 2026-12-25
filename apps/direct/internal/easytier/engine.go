@@ -19,6 +19,7 @@ import (
 
 const port = 19431
 
+var ErrStarting = errors.New("虚拟网络正在启动")
 var ErrUnavailable = errors.New("直连组件不可用")
 
 type Engine struct {
@@ -27,6 +28,7 @@ type Engine struct {
 	coordinator bool
 	foreign     string
 	local       bool
+	fixtureUDP  bool
 	listen      uint16
 }
 type Pair interface {
@@ -163,6 +165,9 @@ multi_thread = false
 		}
 		cfg = strings.Replace(cfg, "private_mode = true", "private_mode = false", 1)
 		cfg = strings.Replace(cfg, `relay_network_whitelist = ""`, `relay_network_whitelist = "lx-`+e.foreign+`"`, 1)
+	}
+	if e.local && e.fixtureUDP {
+		cfg = strings.ReplaceAll(cfg, "tcp://127.0.0.1:", "udp://127.0.0.1:")
 	}
 	return id, cfg, nil
 }

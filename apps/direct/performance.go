@@ -17,14 +17,17 @@ func (t *timing) mean() uint64 {
 }
 
 type performance struct {
+	quicFallbacks                                              atomic.Uint64
 	networks, recovered, probeMiss, busy, targetErrors, denied atomic.Uint64
 	openFailures, labelFailures, responseFailures, unreachable atomic.Uint64
 	paths                                                      [2][3]atomic.Uint64
 	dropped, compressed, failures, switches                    atomic.Uint64
 
-	signaling, engine, connect, verify, open, resolve, dial, first timing
+	signaling, engine, quicSetup, connect, verify, open, resolve, dial, first timing
 }
 type perfReport struct {
+	QUICSetup        uint64    `json:"quicSetupMS,omitempty"`
+	QUICFallbacks    uint64    `json:"quicFallbacks"`
 	Networks         uint64    `json:"networks"`
 	Recovered        uint64    `json:"recovered"`
 	ProbeMiss        uint64    `json:"probeMiss"`
@@ -59,6 +62,7 @@ type perfReport struct {
 
 func (p *performance) report() *perfReport {
 	r := &perfReport{
+		QUICSetup: p.quicSetup.mean(), QUICFallbacks: p.quicFallbacks.Load(),
 		Networks: p.networks.Load(), Recovered: p.recovered.Load(), ProbeMiss: p.probeMiss.Load(),
 		Busy: p.busy.Load(), TargetErrors: p.targetErrors.Load(), Denied: p.denied.Load(),
 		OpenFailures: p.openFailures.Load(), LabelFailures: p.labelFailures.Load(), ResponseFailures: p.responseFailures.Load(), Unreachable: p.unreachable.Load(),

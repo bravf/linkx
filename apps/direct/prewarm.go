@@ -70,6 +70,6 @@ func (l *link) requestNetwork(id string, gen uint64) (*demandNetwork, error) {
 		return nil, e
 	}
 	n := l.newDemand(false, request)
-	l.send(message{Kind: "wake-v1", ID: request, Key: id, Name: strconv.FormatUint(gen, 10)})
+	l.send(message{Kind: "wake-v1", QUIC: true, ID: request, Key: id, Name: strconv.FormatUint(gen, 10)})
 	return n, nil
 }

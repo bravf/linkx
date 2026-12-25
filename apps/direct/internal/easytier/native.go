@@ -175,6 +175,9 @@ func (s *instance) packetCall(kind int, r C.U, b []byte, dst uint16, addr *C.Add
 	s.mu.Unlock()
 	// The instance handle is published before the asynchronous stack is
 	// running. ABI v3 reports InstanceStopped for this short startup window.
+	if rc == -3 && kind == 6 && time.Since(s.started) < 3*time.Second {
+		return 0, ErrStarting
+	}
 	if rc == -3 && (kind == 1 || kind == 2) && time.Since(s.started) < 10*time.Second {
 		return 0, ErrUnavailable
 	}

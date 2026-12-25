@@ -182,7 +182,9 @@ func loadManagerWithEngine(path string, loopback bool, engine easytier.Factory) 
 	if err != nil {
 		return nil, errors.New("LinkX 已在运行或无法锁定配置，请从托盘打开已有窗口")
 	}
-	m := &manager{api: discoveryAPI, joinSlots: make(chan struct{}, 4), hostSlots: make(chan struct{}, 8), engine: engine, path: path, links: map[string]*link{}, loopback: loopback, lock: f}
+	// Bound simultaneous native cold starts, independently of active users or
+	// streams. Larger bursts can starve relay handshakes during mixed fan-in.
+	m := &manager{api: discoveryAPI, joinSlots: make(chan struct{}, 4), hostSlots: make(chan struct{}, 4), engine: engine, path: path, links: map[string]*link{}, loopback: loopback, lock: f}
 	if !loopback {
 		m.engine = easytier.Bundled()
 	}

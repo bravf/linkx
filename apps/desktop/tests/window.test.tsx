@@ -1061,7 +1061,7 @@ it("keeps phase timing and actual path counters in the copyable diagnostics", as
     udp: "",
     tcp: "",
     code: 0,
-    outbound: { events: [[2, 1500]], history: [{ms: 5, tcp:"FullCone", udp:"Symmetric"}] },
+    outbound: { protocol: "quic", events: [[2, 1500]], history: [{ms: 5, tcp:"FullCone", udp:"Symmetric"}] },
     startup: {
       coordinatorMS: 56,
       natMS: 3011,
@@ -1074,7 +1074,7 @@ it("keeps phase timing and actual path counters in the copyable diagnostics", as
       directBytes: 3145728,
       relayBytes: 512,
       openMS: 7,
-      firstMS: 123,
+      firstMS: 123, quicSetupMS: 218, quicFallbacks: 0,
       failedOpens: 3, networks: 1, recovered: 2, probeMiss: 4, responseFailures: 3,
     },
   };
@@ -1092,6 +1092,9 @@ it("keeps phase timing and actual path counters in the copyable diagnostics", as
   expect(report).toContain("我访问对方（B） / 100 · 20 · 3 / —");
   expect(report).not.toContain("直连流量");
   expect(report).not.toContain("中继流量");
+  expect(report).toContain("业务传输 / QUIC / —");
+  expect(report).toContain("QUIC 协商与认证 / 218 ms / —");
+  expect(report).toContain("QUIC 回退到加密 TCP / 0 次 / —");
   expect(report).toContain("首字节 / 123 ms / —");
   expect(report).toContain("原网络恢复成功次数 / 2 / —");
   expect(report).toContain("心跳超时复核次数 / 4 / —");
