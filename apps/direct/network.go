@@ -273,9 +273,7 @@ func (n *network) handle(c net.Conn) {
 		return
 	}
 	l := r.link
-	select {
-	case l.slots <- struct{}{}:
-	default:
+	if !l.reserve() {
 		m.mu.Unlock()
 		return
 	}

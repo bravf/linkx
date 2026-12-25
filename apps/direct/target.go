@@ -134,9 +134,13 @@ func (t target) dialOne(ctx context.Context) (net.Conn, error) {
 
 const demoPage = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LinkX · 直连成功</title><body style="background:#12243e;color:#eff6ff;font:16px/1.7 system-ui;padding:10vw"><b style="color:#87b8ff">LinkX &nbsp; / &nbsp; DIRECT</b><h1>两台设备已直连</h1><p>这个页面由共享端实时返回。现在可以断开连接，再选择局域网中的 TCP 服务。</p><small>内置测试页 · 未开放局域网服务</small></body></html>`
 
+// The isolated load harness substitutes deterministic payloads at test startup.
+var demoResponse = func(_ []byte) string { return demoPage }
+var demoTimeout = 10 * time.Second
+
 func serveDemo(c net.Conn) {
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(10 * time.Second))
+	c.SetDeadline(time.Now().Add(demoTimeout))
 	line := make([]byte, 0, 8192)
 	buf := make([]byte, 1024)
 	for len(line) < 8192 {
@@ -149,8 +153,9 @@ func serveDemo(c net.Conn) {
 			if !strings.HasPrefix(string(line), "GET ") {
 				return
 			}
-			fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %s\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", strconv.Itoa(len(demoPage)))
-			io.WriteString(c, demoPage)
+			body := demoResponse(line)
+			fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %s\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", strconv.Itoa(len(body)))
+			io.WriteString(c, body)
 			return
 		}
 	}

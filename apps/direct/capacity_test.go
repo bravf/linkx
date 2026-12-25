@@ -42,14 +42,15 @@ func TestColdFanIn(t *testing.T) {
 	defer keys.Close()
 	mux := http.NewServeMux()
 	mux.Handle("/devices", db)
-	mux.Handle("/control", fabric.NewHub(db))
-	gateway := fabric.NewGateway(fabric.LocalRegistry(keys.URL), fabric.NativeCore(core))
+	hub := fabric.NewHub(db)
+	mux.Handle("/control", hub)
+	gateway := fabric.NewGateway(fabric.LocalRegistry(keys.URL), supervisedCore(t))
 	mux.Handle("/seed", gateway)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	root := t.TempDir()
 	makeClient := func(i int) *manager {
-		m, e := loadManagerWithEngine(filepath.Join(root, fmt.Sprintf("dev%d", i)), true, &easytier.RoutedFixture{LoopbackFactory: lib})
+		m, e := loadManagerWithEngine(filepath.Join(root, fmt.Sprintf("dev%d", i)), true, &easytier.RoutedFixture{LoopbackFactory: lib, Direct: os.Getenv("LINKX_LOAD") == "busy" || (os.Getenv("LINKX_LOAD") == "mixed" && (i == 0 || i%2 == 0))})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -97,7 +98,7 @@ func TestColdFanIn(t *testing.T) {
 		for _, m := range visitors {
 			m.mu.Lock()
 			l := m.links[m.cfg.Peers[0].ID]
-			if l != nil && l.online && len(l.remote) == 1 {
+			if l != nil && l.admitting(time.Now()) && len(l.remote) == 1 {
 				n++
 			}
 			m.mu.Unlock()
@@ -111,6 +112,14 @@ func TestColdFanIn(t *testing.T) {
 		t.Fatalf("only %d online", n)
 	}
 	t.Logf("synced %d independent identities in %v", online, time.Since(start))
+	if mode := os.Getenv("LINKX_LOAD"); mode != "" {
+		if mode == "cycles" {
+			cycleOnline(t, host, visitors, ready)
+			return
+		}
+		soak(t, mode, host, visitors, ready)
+		return
+	}
 	start = time.Now()
 	var wg sync.WaitGroup
 	var completed atomic.Int32
@@ -126,7 +135,10 @@ func TestColdFanIn(t *testing.T) {
 				client, proxy := net.Pipe()
 				defer client.Close()
 				client.SetDeadline(time.Now().Add(45 * time.Second))
-				l.slots <- struct{}{}
+				if !l.reserve() {
+					t.Error("admission")
+					return
+				}
 				go l.dial(ctx, s, netip.AddrPort{}, proxy)
 				if _, e := io.WriteString(client, "GET / HTTP/1.1\r\n\r\n"); e != nil {
 					return
@@ -150,5 +162,24 @@ func TestColdFanIn(t *testing.T) {
 	t.Logf("forced relay: %d active networks, %d/%d complete responses, %d still online after %v", count, completed.Load(), active*streams, ready(), time.Since(start))
 	if count != active || int(completed.Load()) != active*streams || ready() != online {
 		t.Fail()
+	}
+
+	if os.Getenv("LINKX_PRESSURE") == "1" {
+		// At least one direction must wait for a real, idle room to leave.
+		for _, v := range visitors[active : active+3] {
+			wg.Go(func() {
+				if _, _, err := loadRequest(v, false); err != nil {
+					t.Error("over-capacity recovery", err)
+				}
+			})
+		}
+		wg.Wait()
+		if ready() != online {
+			t.Fatal("lost control under pressure")
+		}
+		if _, _, err := loadRequest(visitors[0], false); err != nil {
+			t.Fatal("reopening earlier room", err)
+		}
+		t.Log("33 directions requested; queued and earlier visits completed")
 	}
 }

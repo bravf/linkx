@@ -28,9 +28,7 @@ func (n *network) handlePacket(c net.Conn, kind, proto string, a netip.AddrPort,
 		return
 	}
 	if !here {
-		select {
-		case r.link.slots <- struct{}{}:
-		default:
+		if !r.link.reserve() {
 			m.mu.Unlock()
 			return
 		}
@@ -174,7 +172,10 @@ func pumpPackets(ctx context.Context, edge, wire io.ReadWriteCloser, l *link) {
 	idle := time.AfterFunc(netipc.PacketIdle, cancel)
 	defer idle.Stop()
 	w, _ := wire.(*packetWire)
-	relay := w != nil && onRelay(w.channel)
+	var route *demandNetwork
+	if w != nil {
+		route = networkOf(w.channel)
+	}
 	var workers int
 	run := func(f func()) { workers++; go func() { defer func() { done <- struct{}{}; cancel() }(); f() }() }
 	if w != nil && w.sock != nil {
@@ -188,12 +189,22 @@ func pumpPackets(ctx context.Context, edge, wire io.ReadWriteCloser, l *link) {
 				return
 			}
 			if n > netipc.PacketMax || (out && w != nil && w.sock != nil && n > netipc.PacketMax-16) {
+				if l != nil {
+					l.perf.dropped.Add(1)
+				}
+				continue
+			}
+			if _, server := edge.(*net.UDPConn); out && server && l != nil && l.schedule(ctx, n, true) != nil {
+				l.perf.dropped.Add(1)
 				continue
 			}
 			if _, e = dst.Write(b[:n]); e != nil {
 				// The host UDP stack can impose a smaller per-datagram limit.
 				// Drop only the oversized packet, keeping the mapping usable.
 				if _, ok := dst.(*net.UDPConn); ok && errors.Is(e, syscall.EMSGSIZE) {
+					if l != nil {
+						l.perf.dropped.Add(1)
+					}
 					continue
 				}
 				return
@@ -211,11 +222,7 @@ func pumpPackets(ctx context.Context, edge, wire io.ReadWriteCloser, l *link) {
 				} else {
 					l.rx.Add(int64(n))
 				}
-				if relay {
-					l.perf.relay.Add(uint64(n))
-				} else {
-					l.perf.direct.Add(uint64(n))
-				}
+				l.perf.add(route, uint64(n))
 			}
 		}
 	}
@@ -244,7 +251,7 @@ func (l *link) accessPacket(ctx context.Context, conn net.Conn, c channel, s ser
 	if e != nil {
 		return
 	}
-	defer l.track(onRelay(c))()
+	defer track(c)()
 	pumpPackets(ctx, netipc.Packets{Conn: conn}, w, l)
 }
 func (l *link) servePacket(g *grant, t target, c channel) {
@@ -280,7 +287,7 @@ func (l *link) servePacket(g *grant, t target, c channel) {
 	if e != nil {
 		return
 	}
-	defer l.track(onRelay(c))()
+	defer track(c)()
 	l.event("对方访问 · " + g.svc.Name + " · UDP")
 	defer l.usage.start()()
 	pumpPackets(g.ctx, dst, w, l)

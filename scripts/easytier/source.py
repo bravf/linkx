@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as work:
             if not target.exists() and (src/rel).is_file():
                 target.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copy(src/rel,target,follow_symlinks=False)
-    for name in ['NOTICE.txt','GPL-3.0.txt','configure.py','build.sh','diagnostics.patch','source.py']:
+    for name in ['NOTICE.txt','GPL-3.0.txt','configure.py','build.sh','diagnostics.patch','events.patch','source.py']:
         shutil.copy(here/name, base/name)
     shutil.copy(src/"LICENSE", base/"EasyTier-LICENSE.txt")
     (base/'BUILD.txt').write_text("""EasyTier v2.7.2 for LinkX

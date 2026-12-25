@@ -17,16 +17,21 @@ func (t *timing) mean() uint64 {
 }
 
 type performance struct {
-	direct, relay, compressed, failures, switches atomic.Uint64
+	paths                                   [2][3]atomic.Uint64
+	dropped, compressed, failures, switches atomic.Uint64
 
 	signaling, engine, connect, verify, open, resolve, dial, first timing
 }
 type perfReport struct {
-	Direct     uint64 `json:"directBytes"`
-	Relay      uint64 `json:"relayBytes"`
-	Compressed uint64 `json:"compressedFrames"`
-	Failures   uint64 `json:"failedOpens"`
-	Switches   uint64 `json:"switches"`
+	Unknown    uint64    `json:"unknownBytes"`
+	Dropped    uint64    `json:"udpDrops"`
+	Incoming   [3]uint64 `json:"incomingBytes"`
+	Outgoing   [3]uint64 `json:"outgoingBytes"`
+	Direct     uint64    `json:"directBytes"`
+	Relay      uint64    `json:"relayBytes"`
+	Compressed uint64    `json:"compressedFrames"`
+	Failures   uint64    `json:"failedOpens"`
+	Switches   uint64    `json:"switches"`
 
 	Signaling uint64 `json:"signalMS"`
 
@@ -41,28 +46,32 @@ type perfReport struct {
 }
 
 func (p *performance) report() *perfReport {
-	return &perfReport{
-		Direct: p.direct.Load(), Relay: p.relay.Load(), Compressed: p.compressed.Load(), Failures: p.failures.Load(), Switches: p.switches.Load(),
+	r := &perfReport{
+		Compressed: p.compressed.Load(), Failures: p.failures.Load(), Switches: p.switches.Load(),
 		Signaling: p.signaling.mean(), Engine: p.engine.mean(), Connect: p.connect.mean(), Verify: p.verify.mean(),
-		Open: p.open.mean(), Resolve: p.resolve.mean(), Dial: p.dial.mean(), First: p.first.mean(), OpenCount: p.open.n.Load(),
+		Open: p.open.mean(), Resolve: p.resolve.mean(), Dial: p.dial.mean(), First: p.first.mean(), OpenCount: p.open.n.Load(), Dropped: p.dropped.Load(),
 	}
+	for i := range r.Incoming {
+		r.Incoming[i] = p.paths[0][i].Load()
+		r.Outgoing[i] = p.paths[1][i].Load()
+	}
+	r.Direct = r.Incoming[0] + r.Outgoing[0]
+	r.Relay = r.Incoming[1] + r.Outgoing[1]
+	r.Unknown = r.Incoming[2] + r.Outgoing[2]
+	return r
 }
 
 // Observe the selected path below compression, above framing. Exclude
 // control traffic, service labels, acknowledgements and empty FINs.
 type metered struct {
 	channel
-	p     *performance
-	bytes *atomic.Uint64
-	start time.Time // only the reading goroutine consumes this timestamp
+	p       *performance
+	network *demandNetwork
+	start   time.Time // only the reading goroutine consumes this timestamp
 }
 
 func (p *performance) wrap(c channel, start time.Time) *metered {
-	v := &p.direct
-	if onRelay(c) {
-		v = &p.relay
-	}
-	return &metered{c, p, v, start}
+	return &metered{c, p, networkOf(c), start}
 }
 func (c *metered) count(b []byte, n int) {
 	if n <= 1 || n > len(b) {
@@ -71,7 +80,7 @@ func (c *metered) count(b []byte, n int) {
 	if b[0] == 2 {
 		c.p.compressed.Add(1)
 	}
-	c.bytes.Add(uint64(n - 1))
+	c.p.add(c.network, uint64(n-1))
 }
 func (c *metered) Read(b []byte) (int, error) {
 	n, e := c.channel.Read(b)
@@ -90,4 +99,25 @@ func (c *metered) Write(b []byte) (int, error) {
 		c.count(b, n)
 	}
 	return n, e
+}
+
+// Direction denotes who admitted the network. Sample the latest observed
+// native path on completion of every successful frame/datagram.
+func (p *performance) add(n *demandNetwork, size uint64) {
+	var path string
+	side := 1
+	if n != nil {
+		path = n.route()
+		if n.host {
+			side = 0
+		}
+	}
+	k := 2
+	switch path {
+	case "direct":
+		k = 0
+	case "relay":
+		k = 1
+	}
+	p.paths[side][k].Add(size)
 }

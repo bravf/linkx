@@ -1,0 +1,271 @@
+diff --git a/easytier-contrib/easytier-ffi/src/lib.rs b/easytier-contrib/easytier-ffi/src/lib.rs
+index 05dd9cc..a755a89 100644
+--- a/easytier-contrib/easytier-ffi/src/lib.rs
++++ b/easytier-contrib/easytier-ffi/src/lib.rs
+@@ -58,4 +58,14 @@ mod instance_api;
+ pub extern "C" fn linkx_upstream_policy_v2() -> i32 { 2 }
+ 
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn linkx_events_v1(name: *const std::ffi::c_char, out: *mut u64, n: usize) -> i32 {
++    if name.is_null() || out.is_null() || n != 33 { return -1; }
++    let Ok(name) = unsafe { std::ffi::CStr::from_ptr(name) }.to_str() else { return -1; };
++    let Ok(Some(id)) = state::resolve_instance_id_by_name(name) else { return -1; };
++    let Some(node) = state::ffi_context().manager.instance(id) else { return -1; };
++    let values = node.peer_manager().p2p_demand_notify().linkx_events();
++    unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, n); }
++    0
++}
+ // Seven bounded, numeric milestones only. No endpoint or credentials.
+ #[unsafe(no_mangle)]
+diff --git a/easytier-core/src/connectivity/hole_punch/tcp.rs b/easytier-core/src/connectivity/hole_punch/tcp.rs
+index cb5db5d..b9a7d8a 100644
+--- a/easytier-core/src/connectivity/hole_punch/tcp.rs
++++ b/easytier-core/src/connectivity/hole_punch/tcp.rs
+@@ -448,4 +448,5 @@ where
+     socket_context: SocketContext,
+     transport_sink: Arc<TcpHolePunchTransportSinkFor<H>>,
++    signal: Arc<ExternalTaskSignal>,
+     tasks: Arc<Mutex<JoinSet<()>>>,
+     reaper: Mutex<Option<AbortOnDropHandle<()>>>,
+@@ -462,6 +463,8 @@ where
+         socket_context: SocketContext,
+         transport_sink: Arc<TcpHolePunchTransportSinkFor<H>>,
++        signal: Arc<ExternalTaskSignal>,
+     ) -> Arc<Self> {
+         Arc::new(Self {
++            signal,
+             host,
+             stun,
+@@ -522,4 +525,6 @@ where
+         let local_nat_type =
+             NatType::try_from(self.stun.get_stun_info().tcp_nat_type).unwrap_or(NatType::Unknown);
++        let trace = self.signal.clone();
++        trace.linkx_event(9);
+         tracing::debug!(?local_nat_type, "tcp hole punch rpc received");
+         if local_nat_type == NatType::Unknown {
+@@ -546,10 +551,11 @@ where
+             remote_mapped_addr.is_ipv6(),
+         )
+-        .await?;
++        .await.inspect_err(|_| trace.linkx_event(4))?;
+         let local_mapped_addr = self
+             .stun
+             .get_tcp_port_mapping(local_port)
+             .await
+-            .context("failed to get tcp port mapping")?;
++            .context("failed to get tcp port mapping").inspect_err(|_| trace.linkx_event(5))?;
++        trace.linkx_event(6);
+ 
+         tracing::info!(
+@@ -568,5 +574,5 @@ where
+         }
+         tasks.spawn(async move {
+-            let _ = try_connect_to_remote(
++            let outcome = try_connect_to_remote(
+                 host,
+                 transport_sink,
+@@ -578,4 +584,5 @@ where
+             )
+             .await;
++            trace.linkx_event(if outcome.is_ok() { 10 } else { 11 });
+         });
+ 
+@@ -605,4 +612,5 @@ where
+ {
+     async fn punch_as_initiator(self: Arc<Self>, dst_peer_id: PeerId) -> anyhow::Result<()> {
++        let mut guard = crate::foundation::task::LinkxTrace(self.peer_source.p2p_demand_notify(), 2);
+         let mut backoff = BackOff::new(vec![1000, 1000, 4000, 8000]);
+ 
+@@ -614,4 +622,5 @@ where
+ 
+             if self.blacklist.contains(dst_peer_id) {
++                guard.0.linkx_event(31);
+                 tracing::warn!(
+                     dst_peer_id,
+@@ -622,4 +631,5 @@ where
+         }
+ 
++        guard.1 = 1;
+         Ok(())
+     }
+@@ -629,4 +639,6 @@ where
+         let local_nat_type =
+             NatType::try_from(self.stun.get_stun_info().tcp_nat_type).unwrap_or(NatType::Unknown);
++        let trace = self.peer_source.p2p_demand_notify();
++        trace.linkx_event(3);
+         tracing::debug!(?local_nat_type, "tcp hole punch initiator start");
+         if is_symmetric_tcp_nat(local_nat_type) || local_nat_type == NatType::Unknown {
+@@ -636,10 +648,11 @@ where
+ 
+         let local_port =
+-            select_local_port(self.host.as_ref(), self.socket_context.clone(), false).await?;
++            select_local_port(self.host.as_ref(), self.socket_context.clone(), false).await.inspect_err(|_| trace.linkx_event(4))?;
+         let local_mapped_addr = self
+             .stun
+             .get_tcp_port_mapping(local_port)
+             .await
+-            .context("failed to get tcp port mapping")?;
++            .context("failed to get tcp port mapping").inspect_err(|_| trace.linkx_event(5))?;
++        trace.linkx_event(6);
+ 
+         tracing::info!(
+@@ -662,5 +675,6 @@ where
+             )
+             .await;
+-        let response = handle_rpc_result(response, dst_peer_id, &self.blacklist)?;
++        let response = handle_rpc_result(response, dst_peer_id, &self.blacklist).inspect_err(|_| trace.linkx_event(7))?;
++        trace.linkx_event(8);
+         let remote_mapped_addr = response
+             .listener_mapped_addr
+@@ -683,4 +697,6 @@ where
+         )
+         .await
++        .inspect(|_| trace.linkx_event(28))
++        .inspect_err(|_| trace.linkx_event(29))
+         .is_ok()
+         {
+@@ -709,5 +725,6 @@ where
+                 bind_addr,
+             ))
+-            .await?;
++            .await.inspect_err(|_| trace.linkx_event(12))?;
++        trace.linkx_event(13);
+         tracing::info!(
+             dst_peer_id,
+@@ -721,5 +738,6 @@ where
+             accept_connections(listener, self.transport_sink.clone(), dst_peer_id),
+         )
+-        .await??;
++        .await.inspect_err(|_| trace.linkx_event(14))?.inspect_err(|_| trace.linkx_event(15))?;
++        trace.linkx_event(30);
+ 
+         tracing::info!(
+@@ -734,4 +752,5 @@ where
+             NatType::try_from(self.stun.get_stun_info().tcp_nat_type).unwrap_or(NatType::Unknown);
+         if is_symmetric_tcp_nat(local_nat_type) || local_nat_type == NatType::Unknown {
++            self.peer_source.p2p_demand_notify().linkx_event(if local_nat_type == NatType::Unknown { 16 } else { 17 });
+             tracing::trace!(
+                 ?local_nat_type,
+@@ -779,4 +798,5 @@ where
+             let peer_nat_type = candidate.tcp_nat_type;
+             if peer_nat_type == NatType::Unknown {
++                self.peer_source.p2p_demand_notify().linkx_event(32);
+                 tracing::debug!(
+                     peer_id,
+@@ -833,4 +853,5 @@ where
+     ) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+         let data = self.0.clone();
++        data.peer_source.p2p_demand_notify().linkx_event(0);
+         data.peer_source.p2p_demand_notify().linkx_mark(4);
+         tokio::spawn(async move { data.punch_as_initiator(dst_peer_id).await })
+@@ -880,5 +901,5 @@ where
+         });
+         Self {
+-            server: TcpHolePunchServer::new(host, stun, socket_context, transport_sink),
++            server: TcpHolePunchServer::new(host, stun, socket_context, transport_sink, peer_source.p2p_demand_notify()),
+             client: PeerTaskManager::new_with_external_signal(
+                 TcpHolePunchPeerTaskLauncher(data),
+diff --git a/easytier-core/src/connectivity/hole_punch/udp/connector.rs b/easytier-core/src/connectivity/hole_punch/udp/connector.rs
+index 9461c5b..b1f023b 100644
+--- a/easytier-core/src/connectivity/hole_punch/udp/connector.rs
++++ b/easytier-core/src/connectivity/hole_punch/udp/connector.rs
+@@ -203,8 +203,10 @@ where
+                     .await
+                 {
++                    self.peer_source.p2p_demand_notify().linkx_event(23);
+                     tracing::warn!(?err, "upgrade or add UDP hole-punch transport failed");
+                     op(true);
+                     false
+                 } else {
++                    self.peer_source.p2p_demand_notify().linkx_event(27);
+                     tracing::info!(
+                         "hole punching transport admitted; awaiting liveness measurement"
+@@ -214,4 +216,5 @@ where
+             }
+             Ok(None) => {
++                self.peer_source.p2p_demand_notify().linkx_event(24);
+                 tracing::info!("hole punching failed, no punched socket");
+                 op(false);
+@@ -219,4 +222,5 @@ where
+             }
+             Err(err) => {
++                self.peer_source.p2p_demand_notify().linkx_event(25);
+                 tracing::info!(?err, "hole punching failed");
+                 op(true);
+@@ -423,4 +427,5 @@ where
+                 data.blacklist.contains(peer_id)
+             });
++        if peers_to_connect.is_empty() { data.peer_source.p2p_demand_notify().linkx_event(26); }
+         for task in &peers_to_connect {
+             tracing::info!(
+@@ -445,13 +450,19 @@ where
+             .disable_sym_hole_punching;
+         data.peer_source.p2p_demand_notify().linkx_mark(2);
++        let signal = data.peer_source.p2p_demand_notify();
+         let punch_method = item
+             .my_nat_type
+             .get_punch_hole_method(item.dst_nat_type, disable_sym_hole_punching);
+-        match punch_method {
+-            UdpPunchClientMethod::ConeToCone => tokio::spawn(data.cone_to_cone(item)),
+-            UdpPunchClientMethod::SymToCone => tokio::spawn(data.sym_to_cone(item)),
+-            UdpPunchClientMethod::EasySymToEasySym => tokio::spawn(data.both_easy_sym(item)),
+-            _ => unreachable!(),
+-        }
++        tokio::spawn(async move {
++            let mut guard = crate::foundation::task::LinkxTrace(signal.clone(), 22);
++            let result = match punch_method {
++                UdpPunchClientMethod::ConeToCone => { signal.linkx_event(18); data.cone_to_cone(item).await }
++                UdpPunchClientMethod::SymToCone => { signal.linkx_event(19); data.sym_to_cone(item).await }
++                UdpPunchClientMethod::EasySymToEasySym => { signal.linkx_event(20); data.both_easy_sym(item).await }
++                _ => unreachable!(),
++            };
++            guard.1 = 21;
++            result
++        })
+     }
+ 
+diff --git a/easytier-core/src/foundation/task.rs b/easytier-core/src/foundation/task.rs
+index b5b7cb5..fa86ad0 100644
+--- a/easytier-core/src/foundation/task.rs
++++ b/easytier-core/src/foundation/task.rs
+@@ -34,8 +34,13 @@ pub struct ExternalTaskSignal {
+     linkx_epoch: std::time::Instant,
+     linkx_times: [AtomicU64; 7],
++    linkx_events: [AtomicU64; 33],
+     version: AtomicU64,
+     notify: Notify,
+ }
+ 
++pub(crate) struct LinkxTrace(pub Arc<ExternalTaskSignal>, pub usize);
++impl Drop for LinkxTrace {
++    fn drop(&mut self) { self.0.linkx_event(self.1); }
++}
+ impl Default for ExternalTaskSignal {
+     fn default() -> Self {
+@@ -49,4 +54,5 @@ impl ExternalTaskSignal {
+             linkx_epoch: std::time::Instant::now(),
+             linkx_times: Default::default(),
++            linkx_events: std::array::from_fn(|_| AtomicU64::new(0)),
+             version: AtomicU64::new(0),
+             notify: Notify::new(),
+@@ -69,4 +75,20 @@ impl ExternalTaskSignal {
+     }
+ 
++    // Upper 32 bits: occurrence count. Lower 32 bits: latest elapsed ms.
++    pub(crate) fn linkx_event(&self, slot: usize) {
++        let ms = self.linkx_ms().min(u32::MAX as u64);
++        let cell = &self.linkx_events[slot];
++        let mut old = cell.load(Ordering::Relaxed);
++        loop {
++            let next = (((old >> 32) + 1).min(u32::MAX as u64) << 32) | ms.max(old & 0xffffffff);
++            match cell.compare_exchange_weak(old, next, Ordering::Relaxed, Ordering::Relaxed) {
++                Ok(_) => break,
++                Err(v) => old = v,
++            }
++        }
++    }
++    pub fn linkx_events(&self) -> [u64; 33] {
++        std::array::from_fn(|i| self.linkx_events[i].load(Ordering::Relaxed))
++    }
+     pub fn linkx_snapshot(&self) -> [u64; 7] {
+         std::array::from_fn(|i| self.linkx_times[i].load(Ordering::Relaxed))

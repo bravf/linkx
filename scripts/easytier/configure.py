@@ -19,9 +19,10 @@ def source_digest(root):
     return digest.hexdigest()
 
 pristine = "9ca5a74519d5ca8ea925353c7eeb542667277e3520d1b86d57906a5bc3057337"
-configured = "fde23298662729c6e973bb54ca0c2f83290c3d44d64ab42341964b9ffbb05f08"
+previous = "fde23298662729c6e973bb54ca0c2f83290c3d44d64ab42341964b9ffbb05f08"
+configured = "feabf475e5a2f527635ee0fd807100dd7eeb8ae2fb34ddc4991562e35eb496ba"
 original_digest = source_digest(root)
-if original_digest not in (pristine, configured):
+if original_digest not in (pristine, previous, configured):
     raise SystemExit("Unexpected EasyTier source. Use a clean v2.7.2 checkout.")
 
 def change(p, old, new):
@@ -100,6 +101,11 @@ pub unsafe extern "C" fn linkx_peer_count(name: *const std::ffi::c_char) -> i32 
 # selection, task scheduling, notification, or transport retry policy.
 if original_digest == pristine:
     patch = pathlib.Path(__file__).with_name("diagnostics.patch").resolve()
+    subprocess.run(["patch", "-f", "-p1", "-i", str(patch)], cwd=root, check=True)
+if original_digest != configured:
+    if source_digest(root) != previous:
+        raise SystemExit("Unexpected base for LinkX diagnostics")
+    patch = pathlib.Path(__file__).with_name("events.patch").resolve()
     subprocess.run(["patch", "-f", "-p1", "-i", str(patch)], cwd=root, check=True)
 if source_digest(root) != configured:
     raise SystemExit("Unexpected EasyTier source after applying LinkX profile")

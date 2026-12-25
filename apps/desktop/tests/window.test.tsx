@@ -946,7 +946,7 @@ it("distinguishes negotiated network facts and copies only reduced diagnostics",
     peers: [
       {
         ...peer,
-        version: "0.31.0",
+        version: "0.32.0",
         transport: "relay",
         relayed: true,
         reports: true,
@@ -1061,6 +1061,7 @@ it("keeps phase timing and actual path counters in the copyable diagnostics", as
     udp: "",
     tcp: "",
     code: 0,
+    outbound: { events: [[2, 1500]], history: [{ms: 5, tcp:"FullCone", udp:"Symmetric"}] },
     startup: {
       coordinatorMS: 56,
       natMS: 3011,
@@ -1069,6 +1070,7 @@ it("keeps phase timing and actual path counters in the copyable diagnostics", as
       origin: 1,
     },
     performance: {
+      outgoingBytes: [100, 20, 3],
       directBytes: 3145728,
       relayBytes: 512,
       openMS: 7,
@@ -1087,6 +1089,7 @@ it("keeps phase timing and actual path counters in the copyable diagnostics", as
   expect($(".pathCompare").textContent).not.toContain("并行通道");
   await click(".pathFoot button");
   const report = writeText.mock.calls[0][0];
+  expect(report).toContain("我访问对方（B） / 100 · 20 · 3 / —");
   expect(report).not.toContain("直连流量");
   expect(report).not.toContain("中继流量");
   expect(report).toContain("首字节 / 123 ms / —");
@@ -1094,6 +1097,8 @@ it("keeps phase timing and actual path counters in the copyable diagnostics", as
   expect(report).toContain("底层路径接入 / 4.6 秒 / —");
   expect(report).toContain("首条接入路径 / UDP / —");
   expect(report).toContain("UDP 后续协商 / — / —");
+  expect(report).toContain("TCP 调度 2 次，最近 1.5 秒");
+  expect(report).toContain("5 ms · UDP 对称型 · TCP 全锥型");
 });
 
 const websiteGrants = ["*.example.com", "example.com"].flatMap((domain) =>

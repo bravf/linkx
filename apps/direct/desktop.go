@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"linkx.local/cloud/fair"
 	"linkx.local/direct/internal/easytier"
 	"linkx.local/direct/internal/netipc"
 
@@ -143,6 +144,8 @@ type overview struct {
 	Error          string        `json:"error,omitempty"`
 }
 type manager struct {
+	flows                chan struct{}
+	upload               *fair.Queue
 	api                  string
 	bus                  *deviceBus
 	joinSlots, hostSlots chan struct{}
@@ -336,7 +339,6 @@ func (m *manager) watchNetworks() {
 		}
 		if changed {
 			for _, l := range m.links {
-				l.networkChanged()
 				l.checkWake(now)
 			}
 		}
@@ -371,6 +373,9 @@ func (m *manager) view() overview {
 					pv.Transport, pv.Latency = l.demandStatus()
 
 					pv.Control = "加密同步 · 按需组网"
+					if report.Frozen {
+						pv.Control = "同步中断 · 已暂停新访问"
+					}
 
 					report.Stage = pv.Transport
 				}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -21,8 +22,9 @@ import (
 // stream. Only unacknowledged TLS records are retained across reconnects.
 // No business streams or native tunnel bytes can enter the device bus.
 type deviceBus struct {
-	cancel context.CancelFunc
-	out    chan fabric.Frame
+	connected atomic.Bool
+	cancel    context.CancelFunc
+	out       chan fabric.Frame
 }
 
 func (m *manager) credentials() (fabric.Identity, error) {
@@ -61,6 +63,8 @@ func (m *manager) ensureBus() {
 }
 func (b *deviceBus) serve(parent context.Context, m *manager, c *websocket.Conn) {
 	ctx, cancel := context.WithCancel(parent)
+	b.connected.Store(true)
+	defer b.connected.Store(false)
 	defer c.CloseNow()
 	defer cancel()
 	go func() {
@@ -159,6 +163,11 @@ func (l *link) connect() error {
 	var unacked []fabric.Frame
 	var remote string
 	emit := func(f fabric.Frame) error {
+		// Offline records stay in this peer's bounded TLS replay window.
+		// Filling the shared writer while offline would cancel unrelated peers.
+		if !b.connected.Load() {
+			return nil
+		}
 		f.Ack = recv
 		select {
 		case b.out <- f:

@@ -49,6 +49,10 @@ func exerciseTransport(t *testing.T, relay bool, factory fabric.Factory, demand 
 	var resets atomic.Int32
 	var cut atomic.Bool
 	mux.HandleFunc("/control", func(w http.ResponseWriter, r *http.Request) {
+		if cut.Load() {
+			http.Error(w, "offline", 503)
+			return
+		}
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		resets.Add(1)
@@ -292,15 +296,64 @@ func exerciseTransport(t *testing.T, relay bool, factory fabric.Factory, demand 
 	wait(a, func(v overview) bool {
 		return len(v.Peers[1].Services) == 1 && v.Peers[1].Services[0].Route == "shadowed"
 	})
+	if os.Getenv("LINKX_FAULTS") == "1" && !relay {
+		pinned := hold(b, "one")
+		// Exercise the same hint as a saturated gateway with a live direct flow.
+		wait(a, func(_ overview) bool {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			n := a.links[vb.Self.ID].inbound
+			if n == nil {
+				return false
+			}
+			n.pressure.Store(true)
+			return n.parked
+		})
+		wait(b, func(_ overview) bool {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			n := b.links[va.Self.ID].outbound
+			if n == nil {
+				return false
+			}
+			n.pressure.Store(true)
+			return n.parked
+		})
+		time.Sleep(4 * time.Second)
+		finish(pinned)
+		t.Log("direct stream survived release of both seed sockets")
+	}
 	active := hold(b, "one")
 	beforeReset := resets.Load()
 	cut.Store(true)
-	time.Sleep(350 * time.Millisecond)
+	if os.Getenv("LINKX_FAULTS") == "1" && !relay {
+		time.Sleep(31 * time.Second)
+		b.mu.Lock()
+		l := b.links[va.Self.ID]
+		frozen := l != nil && l.online && !l.admitting(time.Now()) && l.resync != ""
+		b.mu.Unlock()
+		if !frozen {
+			t.Fatal("new access not frozen")
+		}
+		t.Log("31s control outage: new admission frozen")
+	} else {
+		time.Sleep(350 * time.Millisecond)
+	}
 	finish(active)
 	cut.Store(false)
 	wait(a, func(v overview) bool {
 		return resets.Load() >= beforeReset+3 && v.Peers[0].Status == "online" && v.Peers[1].Status == "online"
 	})
+	for _, m := range []*manager{a, b, c} {
+		wait(m, func(v overview) bool {
+			for _, p := range v.Peers {
+				if p.LocalReport == nil || p.LocalReport.Frozen {
+					return false
+				}
+			}
+			return true
+		})
+	}
 	read(b, "one")
 	t.Log("business stream survived control outage; all three control sockets reconnected")
 	fromB, fromC, toB := hold(b, "one"), hold(c, "two"), hold(a, "three")

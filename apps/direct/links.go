@@ -16,23 +16,26 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/time/rate"
 	"linkx.local/cloud/fabric"
 )
 
 const streamPrefix = "linkx/5/service/"
 
-var clientVersion = "0.31.0"
+var clientVersion = "0.32.0"
 var errControlLost = errors.New("控制通道已断开")
 
 type message struct {
-	Report   *pathReport `json:"pathReport,omitempty"`
-	Version  string      `json:"version,omitempty"`
-	Kind     string      `json:"kind"`
-	ID       string      `json:"id,omitempty"`
-	Name     string      `json:"name,omitempty"`
-	Key      string      `json:"key,omitempty"`
-	Services []service   `json:"services,omitempty"`
-	Stamp    int64       `json:"stamp,omitempty"`
+	SharedDirect string      `json:"sharedDirect,omitempty"`
+	AccessDirect string      `json:"accessDirect,omitempty"`
+	Report       *pathReport `json:"pathReport,omitempty"`
+	Version      string      `json:"version,omitempty"`
+	Kind         string      `json:"kind"`
+	ID           string      `json:"id,omitempty"`
+	Name         string      `json:"name,omitempty"`
+	Key          string      `json:"key,omitempty"`
+	Services     []service   `json:"services,omitempty"`
+	Stamp        int64       `json:"stamp,omitempty"`
 }
 type grant struct {
 	generation uint64
@@ -42,8 +45,10 @@ type grant struct {
 	cancel     context.CancelFunc
 }
 type link struct {
-	generation uint64
-	usage      sharingUsage
+	synced        bool
+	opens, upload *rate.Limiter
+	generation    uint64
+	usage         sharingUsage
 
 	inbound, outbound *demandNetwork
 	frames            chan fabric.Frame
@@ -55,7 +60,9 @@ type link struct {
 
 	saved              atomic.Int64
 	rates              rateSample
-	traffic            traffic
+	resync             string
+	lastChallenge      int64
+	lastAck            int64
 	started            time.Time
 	onlineMS, directMS int64
 	diagnostic         pathReport
@@ -68,22 +75,21 @@ type link struct {
 
 	health map[service]checkResult
 
-	m              *manager
-	ctx            context.Context
-	cancel         context.CancelFunc
-	host           bool
-	secret         string
-	peerID         string
-	online         bool
-	status, note   string
-	remote         []service
-	grants         map[string]*grant
-	queue          chan message
-	slots          chan struct{}
-	tx, rx         atomic.Int64
-	latency        int64
-	lastPong       time.Time
-	wakeGeneration uint64
+	m            *manager
+	ctx          context.Context
+	cancel       context.CancelFunc
+	host         bool
+	secret       string
+	peerID       string
+	online       bool
+	status, note string
+	remote       []service
+	grants       map[string]*grant
+	queue        chan message
+	slots        chan struct{}
+	tx, rx       atomic.Int64
+	latency      int64
+	lastPong     time.Time
 }
 
 func validKey(s string) bool {
@@ -97,8 +103,12 @@ func mac(key string, b []byte) string {
 }
 
 func (m *manager) newLink(host bool, key, peer string) *link {
+	if m.flows == nil {
+		m.flows = make(chan struct{}, machineFlows)
+		m.upload = newQueue()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &link{frames: make(chan fabric.Frame, 64), resume: make(chan struct{}, 1), started: time.Now(), m: m, ctx: ctx, cancel: cancel, host: host, secret: key, peerID: peer, status: "connecting", grants: map[string]*grant{}, slots: make(chan struct{}, 96), queue: make(chan message, 32)}
+	return &link{frames: make(chan fabric.Frame, 64), resume: make(chan struct{}, 1), started: time.Now(), m: m, ctx: ctx, cancel: cancel, host: host, secret: key, peerID: peer, status: "connecting", grants: map[string]*grant{}, opens: rate.NewLimiter(120, deviceFlows), upload: rate.NewLimiter(deviceRate, 128<<10), slots: make(chan struct{}, deviceFlows), queue: make(chan message, 32)}
 }
 func (m *manager) start(p trust) {
 	m.ensureBus()
@@ -212,20 +222,33 @@ func (l *link) controlLoop(c channel) error {
 	})
 	workers.Go(func() {
 		tick := time.NewTicker(5 * time.Second)
+		lease := time.NewTimer(controlLease)
+		defer lease.Stop()
 		defer tick.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-lease.C:
+				m.mu.Lock()
+				remaining := controlLease - l.controlAge(time.Now())
+				m.mu.Unlock()
+				if remaining <= 0 {
+					l.cancel()
+					return
+				}
+				lease.Reset(remaining)
 			case <-tick.C:
 				m.mu.Lock()
-				if time.Since(l.lastPong) > 24*time.Second {
+				if !l.controlTick(time.Now()) {
 					m.mu.Unlock()
-					c.Close()
+					l.cancel()
 					return
 				}
 				l.renewPathCertificate(time.Now())
-				l.send(l.heartbeat())
+				if m.bus == nil || m.bus.connected.Load() {
+					l.probeControl()
+				}
 				m.mu.Unlock()
 			}
 		}
@@ -238,7 +261,7 @@ func (l *link) controlLoop(c channel) error {
 			return errors.New("连接已结束，请检查网络或重新添加")
 		default:
 		}
-		c.SetReadDeadline(time.Now().Add(30 * time.Second))
+		c.SetReadDeadline(time.Now().Add(controlLease + 5*time.Second))
 		n, e := c.Read(buf)
 		if e != nil {
 			return errControlLost
@@ -288,6 +311,8 @@ func (l *link) receive(v message, first bool) error {
 	case "et-cert-v1":
 		return l.acceptPathCertificate(v.Key, time.Now())
 	case "ping":
+		l.inbound.observePeer(v.AccessDirect, time.Now())
+		l.outbound.observePeer(v.SharedDirect, time.Now())
 		{
 			l.remoteReport = nil
 			if v.Report != nil && v.Report.valid() {
@@ -296,10 +321,16 @@ func (l *link) receive(v message, first bool) error {
 
 			}
 		}
-		l.send(message{Kind: "pong", Stamp: v.Stamp})
+		if v.ID != "" {
+			if !validKey(v.ID) {
+				return invalidCode
+			}
+			// The pong is serialized AFTER the complete current snapshot.
+			l.publishSnapshot(m.snapshot(), true, v.ID)
+		}
+		l.send(message{Kind: "pong", ID: v.ID, Stamp: v.Stamp})
 	case "pong":
-		l.lastPong = time.Now()
-		l.latency = max(1, l.lastPong.UnixMilli()-v.Stamp)
+		l.ackControl(v, time.Now())
 	case "services-part", "services":
 		if !l.online || len(l.pendingServices)+len(v.Services) > maxRules {
 			return invalidCode
@@ -331,6 +362,9 @@ func (l *link) receive(v message, first bool) error {
 			seen[s.ID] = true
 		}
 		l.remote = v.Services
+		if l.resync != "" && v.ID == l.resync {
+			l.synced = true
+		}
 		if len(l.remote) == 0 {
 			l.outbound.retire(true)
 		}
@@ -356,8 +390,9 @@ func (l *link) activate() {
 	m.log(l.name(), "已建立加密同步连接，等待访问")
 	l.syncGrants(m.snapshot())
 }
-func (l *link) syncGrants(snap grantSnapshot) { l.publishGrants(snap, false) }
-func (l *link) publishGrants(snap grantSnapshot, force bool) {
+func (l *link) syncGrants(snap grantSnapshot) { l.publishSnapshot(snap, false, "") }
+
+func (l *link) publishSnapshot(snap grantSnapshot, force bool, id string) {
 	if !l.online || l.ctx.Err() != nil {
 		return
 	}
@@ -409,20 +444,14 @@ func (l *link) publishGrants(snap grantSnapshot, force bool) {
 				services = services[16:]
 			}
 		}
-		l.send(message{Kind: "services", Services: services})
+		l.send(message{Kind: "services", Services: services, ID: id})
 	}
 }
 func (l *link) serve(id, request string, c channel) {
 	defer c.Close()
-	select {
-	case l.slots <- struct{}{}:
-		defer func() { <-l.slots }()
-	default:
-		return
-	}
 	l.m.mu.Lock()
 	g := l.grants[id]
-	active := l.online
+	active := l.admitting(time.Now())
 	{
 		f, ok := c.(framed)
 		d, okConn := f.Conn.(*demandConn)
@@ -472,14 +501,14 @@ func (l *link) serve(id, request string, c channel) {
 	if _, e = c.Write([]byte{1}); e != nil {
 		return
 	}
-	defer l.track(onRelay(c))()
+	defer track(c)()
 	l.event("对方访问 · " + name)
 	c = l.perf.wrap(c, time.Time{})
 	{
 		c = &assetSender{channel: c, saved: &l.saved}
 	}
 	defer l.usage.start()()
-	bridge(g.ctx, c, &usageConn{conn, &l.usage}, &l.tx, &l.rx)
+	bridge(g.ctx, c, &usageConn{conn, &l.usage, g.ctx, l}, &l.tx, &l.rx)
 }
 func (l *link) event(event string) {
 	l.m.mu.Lock()
@@ -492,7 +521,7 @@ func (l *link) dial(ctx context.Context, s service, a netip.AddrPort, conn net.C
 	if conn != nil {
 		defer conn.Close()
 	}
-	defer func() { <-l.slots }()
+	defer l.releaseFlow()
 	began := time.Now()
 	reported := false
 	defer func() {
@@ -581,7 +610,7 @@ func (l *link) dial(ctx context.Context, s service, a netip.AddrPort, conn net.C
 		ready()
 		return
 	}
-	defer l.track(onRelay(c))()
+	defer track(c)()
 	var data channel = l.perf.wrap(c, began)
 	{
 		data = assetReceiver{channel: data, saved: &l.saved}

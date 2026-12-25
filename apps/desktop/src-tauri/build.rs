@@ -8,6 +8,10 @@ fn main() {
     );
     println!(
         "cargo:rerun-if-changed={}",
+        source.join("../../cloud/fair").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
         source.join("../../cloud/fabric").display()
     );
     let dest = PathBuf::from(env::var_os("OUT_DIR").unwrap());

@@ -1,7 +1,14 @@
 import { useState } from "react";
 import { Copy, Check } from "lucide-react";
 
+type Trace = {
+  history?: { ms: number; udp: string; tcp: string }[];
+  events: [number, number][];
+};
 type PerformanceReport = {
+  incomingBytes?: number[];
+  outgoingBytes?: number[];
+  udpDrops?: number;
   compressedFrames: number;
   failedOpens: number; switches: number; openCount: number;
   signalMS: number;
@@ -9,6 +16,12 @@ type PerformanceReport = {
   openMS: number; resolveMS: number; dialMS: number; firstMS: number;
 };
 export type PathReport = {
+  inbound?: Trace;
+  outbound?: Trace;
+  frozen?: boolean;
+  activeDirect?: number;
+  activeRelay?: number;
+  activeUnknown?: number;
   performance?: PerformanceReport;
   startup?: { coordinatorMS?: number; natMS?: number; udpMS?: number; fallbackMS?: number;
     tcpMS?: number; pathMS?: number; origin?: number };
@@ -42,6 +55,30 @@ function elapsed(ms?: number) {
   return ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " 秒";
 }
 
+const events = [
+  "TCP 调度", "TCP 任务结束", "TCP 任务取消", "TCP 尝试", "本地端口选择失败",
+  "TCP 映射失败", "TCP 映射成功", "地址交换失败", "收到交换响应", "收到对端请求",
+  "响应端连接成功", "响应端连接失败", "监听失败", "开始监听", "接收超时", "接收失败",
+  "TCP 未判定跳过", "TCP 对称型跳过", "UDP 锥型互连", "UDP 对称与锥型",
+  "UDP 递增或递减型互连", "UDP 任务结束", "UDP 任务取消", "UDP 接入失败",
+  "UDP 未取得套接字", "UDP 尝试异常", "UDP 无候选", "UDP 接入成功",
+  "TCP 主动连接成功", "TCP 主动连接未成功", "TCP 监听接入成功",
+  "TCP 任务因暂时排除对端而结束", "TCP 等待对端类型",
+];
+function traceLines(d?: PathReport) {
+  if (!d) return [];
+  return ([["本机访问", d.outbound], ["对方访问", d.inbound]] as const).flatMap(([title, t]) => {
+    if (!t) return [];
+    const types = (t.history ?? []).map(v =>
+      (v.ms ? elapsed(v.ms) : "启动时") + " · UDP " + (nat[v.udp] || "未判定") + " · TCP " + (nat[v.tcp] || "未判定"));
+    const counts = events.flatMap((label, i) => {
+      const value = t.events?.[i];
+      return value?.[0] ? [label + " " + value[0] + " 次，最近 " + elapsed(value[1])] : [];
+    });
+    return [title, ...types, ...counts];
+  });
+}
+
 function performanceRows(p?: PerformanceReport, s?: PathReport["startup"], showStartup = false) {
   return [
     ["建立同步连接（含等待对端）", elapsed(p?.signalMS)],
@@ -65,6 +102,9 @@ function performanceRows(p?: PerformanceReport, s?: PathReport["startup"], showS
     ["连接失败", String(p?.failedOpens ?? "—")],
     ["路径切换", String(p?.switches ?? "—")],
     ["压缩帧数", String(p?.compressedFrames ?? "—")],
+    ["我访问对方（B）", p?.outgoingBytes?.join(" · ") ?? "—"],
+    ["对方访问我（B）", p?.incomingBytes?.join(" · ") ?? "—"],
+    ["本端 UDP 丢弃", String(p?.udpDrops ?? "—")],
   ];
 }
 
@@ -76,7 +116,7 @@ function diagnosticRows(d: PathReport) {
     ["首次观察到直连", elapsed(d.directMS)],
     ["UDP NAT", active ? nat[d.udp] || "未判定" : "—"],
     ["TCP NAT", active ? nat[d.tcp] || "未判定" : "—"],
-    ["通道尝试", active && d.attempts != null ? d.attempts + " 次" : "—"],
+    ["业务通道拨号", active && d.attempts != null ? d.attempts + " 次" : "—"],
     ["通道反馈", !active ? "—" : d.code ? failures[d.code] || "未判定" : "暂无异常"],
   ];
 }
@@ -85,7 +125,8 @@ export function PathDiagnostics({ local, remote, summary }: {
   local: PathReport; remote?: PathReport; summary: string;
 }) {
   const [copied, setCopied] = useState("");
-  const hint = local.stage === "idle" ? "设备在线。首次访问已授权服务时自动建立独立通道。"
+  const hint = local.frozen ? "授权同步中断，已暂停新访问。恢复后将重新核对授权。"
+      : local.stage === "idle" ? "设备在线。首次访问已授权服务时自动建立独立通道。"
       : local.stage === "joining" ? "正在建立独立通道，完成后会继续本次访问。"
       : "服务路径由网络组件自动选择。授权同步使用独立的加密连接。";
   const left = diagnosticRows(local);
@@ -96,10 +137,15 @@ export function PathDiagnostics({ local, remote, summary }: {
   const stats = timingRows(local);
   const otherStats = timingRows(remote);
   const showStats = local.performance || remote?.performance;
+  const traces = [traceLines(local), traceLines(remote)].flatMap((lines, i) =>
+    lines.length ? [i ? "对端观测" : "本机观测", ...lines] : []);
+  const order = "各方向字节按直连、中继、未知排列，按最近观测到的路径统计。";
   const report = [
     summary, hint, "检测项 / 本机 / 对端",
     ...left.map(([title, value], i) => [title, value, right?.[i][1] || "—"].join(" / ")),
     ...(showStats ? stats.map(([title, value], i) => [title, value, otherStats[i][1]].join(" / ")) : []),
+    showStats && order,
+    ...traces,
     !right && missing,
   ].filter(Boolean).join("\n");
   return <div className="pathCompare">
@@ -113,6 +159,7 @@ export function PathDiagnostics({ local, remote, summary }: {
     </table>
     {showStats && <details className="pathStats">
       <summary>传输详情</summary>
+      <p>{order}</p>
       {showStartup && <p>从“本端接入协调节点”到“底层路径接入”均为本轮直连组件启动后的时间点，各项可同时进行，无需相加。横线表示未观察到该步骤。</p>}
       <p>其他耗时为本次连接的平均值。首字节按新建 TCP 连接统计，包含应用等待时间。</p>
       <table aria-label="传输详情">
@@ -121,6 +168,11 @@ export function PathDiagnostics({ local, remote, summary }: {
           <th scope="row">{key}</th><td>{value}</td><td>{otherStats[i][1]}</td>
         </tr>)}</tbody>
       </table>
+    </details>}
+    {traces.length > 0 && <details className="pathStats">
+      <summary>直连协商记录</summary>
+      <p>每个方向按各自设备的视角显示，时间从该方向建立网络时起算。仅保留最近八次网络类型变化。</p>
+      {traces.map((line, i) => <p key={i}>{line}</p>)}
     </details>}
     <div className="pathFoot">
       <span>从本轮上线开始计时，首次观察到直连包含等待访问的时间。</span>

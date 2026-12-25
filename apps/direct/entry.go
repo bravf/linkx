@@ -196,9 +196,7 @@ func (m *manager) serviceAction(q input) error {
 		if n.checks[k] != nil {
 			return nil
 		}
-		select {
-		case l.slots <- struct{}{}:
-		default:
+		if !l.reserve() {
 			return errors.New("连接繁忙，请稍后重试")
 		}
 		l.setCheck(s, "checking")
@@ -274,10 +272,9 @@ func (n *network) acceptEntry(k entryKey, e *localEntry) {
 			c.Close()
 			return
 		}
-		select {
-		case e.l.slots <- struct{}{}:
+		if e.l.reserve() {
 			go e.l.dial(e.ctx, e.svc, netip.AddrPort{}, c)
-		default:
+		} else {
 			c.Close()
 		}
 		m.mu.Unlock()

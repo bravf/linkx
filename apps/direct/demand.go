@@ -26,18 +26,25 @@ const admissionWait = 30 * time.Second
 // Both slots are protected by manager.mu. Never share an instance across
 // peers or grant directions, even when addresses and service IDs coincide.
 type demandNetwork struct {
-	l                  *link
-	host               bool
-	ctx                context.Context
-	cancel             context.CancelFunc
-	request, name, key string
-	ready              chan struct{}
-	mux                *yamux.Session
-	packets            easytier.PacketFactory
-	refs               int
-	idleSince          time.Time
-	path               atomic.Value // redacted native route for the actual remote endpoint
-	rtt                atomic.Int64
+	pressure                atomic.Bool
+	seedCancel              context.CancelFunc
+	parked                  bool
+	directSince, peerDirect time.Time
+	active                  atomic.Int32
+	began                   time.Time
+	trace                   nativeTrace
+	l                       *link
+	host                    bool
+	ctx                     context.Context
+	cancel                  context.CancelFunc
+	request, name, key      string
+	ready                   chan struct{}
+	mux                     *yamux.Session
+	packets                 easytier.PacketFactory
+	refs                    int
+	idleSince               time.Time
+	path                    atomic.Value // redacted native route for the actual remote endpoint
+	rtt                     atomic.Int64
 }
 
 func (n *demandNetwork) slot() **demandNetwork {
@@ -67,13 +74,13 @@ func (n *demandNetwork) retire(notify bool) {
 }
 func (l *link) newDemand(host bool, request string) *demandNetwork {
 	ctx, cancel := context.WithCancel(l.ctx)
-	n := &demandNetwork{l: l, host: host, request: request, ctx: ctx, cancel: cancel, ready: make(chan struct{})}
+	n := &demandNetwork{began: time.Now(), l: l, host: host, request: request, ctx: ctx, cancel: cancel, ready: make(chan struct{})}
 	*n.slot() = n
 	return n
 }
 func (l *link) canUse(id string, gen uint64) bool {
 	i := l.m.peer(l.peerID)
-	return l.online && l.ctx.Err() == nil && i >= 0 && !l.m.cfg.RemoteOff && !l.m.cfg.Peers[i].NoAccess && slices.ContainsFunc(l.remote, func(s service) bool { return s.ID == id && s.Generation == gen && gen != 0 })
+	return l.admitting(time.Now()) && l.ctx.Err() == nil && i >= 0 && !l.m.cfg.RemoteOff && !l.m.cfg.Peers[i].NoAccess && slices.ContainsFunc(l.remote, func(s service) bool { return s.ID == id && s.Generation == gen && gen != 0 })
 }
 
 // Called only after mutual authentication, with the manager lock held.
@@ -84,7 +91,7 @@ func (l *link) demandMessage(v message) error {
 	switch v.Kind {
 	case "wake-v1":
 		g := l.grants[v.Key]
-		if g == nil || g.ctx.Err() != nil || v.Name != strconv.FormatUint(g.generation, 10) || l.inbound != nil {
+		if !l.admitting(time.Now()) || g == nil || g.ctx.Err() != nil || v.Name != strconv.FormatUint(g.generation, 10) || l.inbound != nil {
 			l.send(message{Kind: "withdraw-v1", ID: v.ID})
 			return nil
 		}
@@ -121,15 +128,41 @@ func (l *link) demandMessage(v message) error {
 }
 func (n *demandNetwork) exchange(ctx context.Context) (net.Conn, error) {
 	m := n.l.m
+	for {
+		m.mu.Lock()
+		wait := n.parked
+		m.mu.Unlock()
+		if !wait {
+			break
+		}
+		select {
+		case <-n.ctx.Done():
+			return nil, net.ErrClosed
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 	id, e := m.credentials()
 	if e != nil {
 		return nil, e
 	}
-	c, e := fabric.Dial(ctx, m.api, fabric.Seed, id, n.l.peerID, n.name)
+	c, e := fabric.DialSeed(ctx, m.api, id, n.l.peerID, n.name, func() { n.pressure.Store(true) })
 	if e != nil {
 		return nil, e
 	}
-	return websocket.NetConn(n.ctx, c, websocket.MessageBinary), nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if n.parked || !n.current() {
+		c.CloseNow()
+		return nil, net.ErrClosed
+	}
+	if n.seedCancel != nil {
+		n.seedCancel()
+	}
+	life, stop := context.WithCancel(n.ctx)
+	n.seedCancel = stop
+	return websocket.NetConn(life, c, websocket.MessageBinary), nil
 }
 func (n *demandNetwork) run(granted *grant) {
 	l := n.l
@@ -160,7 +193,7 @@ func (n *demandNetwork) run(granted *grant) {
 	defer release()
 	if n.host {
 		m.mu.Lock()
-		if !n.current() || granted == nil || granted.ctx.Err() != nil || l.grants[granted.svc.ID] != granted {
+		if !n.current() || !l.admitting(time.Now()) || granted == nil || granted.ctx.Err() != nil || l.grants[granted.svc.ID] != granted {
 			m.mu.Unlock()
 			return
 		}
@@ -204,7 +237,7 @@ func (n *demandNetwork) run(granted *grant) {
 	opts := yamux.DefaultConfig()
 	opts.LogOutput = io.Discard
 	opts.EnableKeepAlive = false
-	opts.AcceptBacklog = 96
+	opts.AcceptBacklog = deviceFlows
 	opts.MaxStreamWindowSize = 1024 * 1024
 	opts.ConnectionWriteTimeout = 6 * time.Second
 	opts.StreamOpenTimeout = 8 * time.Second
@@ -253,7 +286,7 @@ func (n *demandNetwork) run(granted *grant) {
 			return
 		case now := <-tick.C:
 			m.mu.Lock()
-			if n.current() && n.expired(now, mux.NumStreams()) {
+			if n.current() && n.maintainSeed(now, mux.NumStreams()) {
 				n.retire(true)
 			}
 			m.mu.Unlock()
@@ -286,19 +319,26 @@ func (n *demandNetwork) sample(pair easytier.Pair) {
 	if source, ok := pair.(easytier.Reporter); ok {
 		d = source.Diagnostics()
 	}
+	var startup easytier.Startup
+	var events easytier.Events
+	if s, ok := pair.(easytier.StartupReporter); ok {
+		startup = s.Startup()
+	}
+	if s, ok := pair.(easytier.EventReporter); ok {
+		events = s.Events()
+	}
 	l := n.l
 	l.m.mu.Lock()
 	defer l.m.mu.Unlock()
 	if !n.current() {
 		return
 	}
-	if source, ok := pair.(easytier.StartupReporter); ok {
-		startup := source.Startup()
-		if startup.Valid() && startup != (easytier.Startup{}) {
-			l.diagnostic.Startup = &startup
-		}
+	if startup.Valid() && startup != (easytier.Startup{}) {
+		l.diagnostic.Startup = &startup
 	}
+	n.trace.Events = events
 	if d.Valid() {
+		n.trace.record(d, time.Since(n.began))
 		l.recordDiagnostic(d)
 	}
 	if path == n.route() {
@@ -314,6 +354,12 @@ func (n *demandNetwork) sample(pair easytier.Pair) {
 		l.m.log(l.name(), map[string]string{"direct": "服务路径 · 直连", "relay": "服务路径 · 云端中继"}[path])
 	}
 	n.path.Store(path)
+	n.directSince = time.Time{}
+	if path == "direct" {
+		n.directSince = time.Now()
+	} else {
+		n.parked = false
+	}
 }
 
 // One service stream owns one lease, including the lifetime of a UDP
@@ -336,28 +382,26 @@ func (n *demandNetwork) release() {
 	n.idleSince = time.Now()
 }
 func (n *demandNetwork) accept() {
-	pending := make(chan struct{}, 96)
 	for {
 		c, err := n.mux.Accept()
 		if err != nil {
 			return
 		}
-		select {
-		case pending <- struct{}{}:
-		default:
+		if !n.l.reserve() {
 			c.Close()
 			continue
 		}
 		n.l.m.mu.Lock()
 		if !n.current() {
 			n.l.m.mu.Unlock()
+			n.l.releaseFlow()
 			c.Close()
 			return
 		}
 		n.refs++
 		n.l.m.mu.Unlock()
 		go func() {
-			defer func() { <-pending }()
+			defer n.l.releaseFlow()
 			f := framed{&demandConn{Conn: c, network: n}}
 			defer f.Close()
 			f.SetReadDeadline(time.Now().Add(6 * time.Second))
@@ -474,4 +518,37 @@ func (l *link) demandStatus() (string, int64) {
 		latency = max(latency, n.rtt.Load())
 	}
 	return path, latency
+}
+
+func (n *demandNetwork) observePeer(id string, now time.Time) {
+	if n == nil {
+		return
+	}
+	if id == n.request && id != "" {
+		n.peerDirect = now
+	} else {
+		n.peerDirect = time.Time{}
+		n.parked = false
+	}
+}
+
+// Called under manager.mu. Only the visitor retires an idle room, serialized
+// with new outbound reservations. For busy direct networks release only the
+// bootstrap socket, after both authenticated endpoints agree on this network.
+// The adapter reconnects automatically on path loss or a stale peer report.
+func (n *demandNetwork) maintainSeed(now time.Time, streams int) bool {
+	if n.expired(now, streams) {
+		return true
+	}
+	pressure := n.pressure.Swap(false)
+	if pressure && !n.host && streams == 0 && n.refs == 0 && now.Sub(n.idleSince) >= 3*time.Second {
+		return true
+	}
+	if n.route() != "direct" || n.peerDirect.IsZero() || now.Sub(n.peerDirect) > 12*time.Second {
+		n.parked = false
+	} else if pressure && !n.parked && !n.directSince.IsZero() && now.Sub(n.directSince) >= 6*time.Second && n.seedCancel != nil {
+		n.parked = true
+		n.seedCancel()
+	}
+	return false
 }

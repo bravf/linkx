@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net"
 	"sync/atomic"
 	"time"
@@ -67,10 +68,15 @@ func (u *sharingUsage) snapshot(now time.Time) usageView {
 type usageConn struct {
 	net.Conn
 	usage *sharingUsage
+	ctx   context.Context
+	link  *link
 }
 
 func (c *usageConn) Read(p []byte) (int, error) {
 	n, e := c.Conn.Read(p)
+	if err := c.link.schedule(c.ctx, n, false); err != nil {
+		return 0, err
+	}
 	c.usage.add(n, true)
 	return n, e
 }

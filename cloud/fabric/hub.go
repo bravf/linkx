@@ -5,10 +5,12 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 	"golang.org/x/time/rate"
+	"linkx.local/cloud/fair"
 )
 
 type client struct {
@@ -168,6 +170,7 @@ type room struct {
 	cancel context.CancelFunc
 }
 type Gateway struct {
+	egress  *fair.Queue
 	db      Registry
 	factory Factory
 	slots   chan struct{}
@@ -175,10 +178,12 @@ type Gateway struct {
 	rooms   map[string]*room
 	limit   *rate.Limiter
 	active  chan struct{}
+	waiting atomic.Int32
 }
 
 func NewGateway(db Registry, f Factory) *Gateway {
-	return &Gateway{db: db, factory: f, slots: make(chan struct{}, 512), rooms: map[string]*room{}, active: make(chan struct{}, 32), limit: rate.NewLimiter(1<<20, 64<<10)}
+	limit := rate.NewLimiter(1<<20, 64<<10)
+	return &Gateway{egress: fair.New(limit, 512), db: db, factory: f, slots: make(chan struct{}, 512), rooms: map[string]*room{}, active: make(chan struct{}, 32), limit: limit}
 }
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	accept(w, r, g.slots, g.db, Seed, g.run)
@@ -207,23 +212,32 @@ func (g *Gateway) join(q Login) (*room, int) {
 	}
 	v.online[i] = true
 	if v.online[1-i] && v.addr == "" && v.stop == nil {
-		select {
-		case g.active <- struct{}{}:
-		default:
-			v.online[i] = false
-			v.cancel()
-			return nil, 0
-		}
 		v.stop = func() {}
+		g.waiting.Add(1)
 		go func() {
+			select {
+			case g.active <- struct{}{}:
+				g.waiting.Add(-1)
+			case <-v.ctx.Done():
+				g.waiting.Add(-1)
+				return
+			}
+			g.mu.Lock()
+			alive := g.rooms[q.Network] == v && v.ctx.Err() == nil && v.online[0] && v.online[1]
+			g.mu.Unlock()
+			if !alive {
+				<-g.active
+				v.cancel()
+				return
+			}
 			addr, stop, e := g.factory(v.ctx, q.Network)
 			g.mu.Lock()
 			if e != nil || g.rooms[q.Network] != v || v.ctx.Err() != nil {
 				g.mu.Unlock()
-				<-g.active
 				if stop != nil {
 					stop()
 				}
+				<-g.active
 				v.cancel()
 				return
 			}
@@ -238,6 +252,9 @@ func (g *Gateway) join(q Login) (*room, int) {
 func (g *Gateway) leave(q Login, v *room, i int) {
 	g.mu.Lock()
 	v.online[i] = false
+	if v.addr == "" {
+		v.cancel()
+	}
 	if !v.online[0] && !v.online[1] {
 		delete(g.rooms, q.Network)
 		v.cancel()
@@ -276,7 +293,7 @@ func (g *Gateway) run(ctx context.Context, c *websocket.Conn, q Login) {
 		return
 	case <-v.ctx.Done():
 		return
-	case <-time.After(15 * time.Second):
+	case <-time.After(20 * time.Second):
 		return
 	case <-v.ready:
 	}
@@ -301,7 +318,7 @@ func (g *Gateway) run(ctx context.Context, c *websocket.Conn, q Login) {
 		for {
 			n, e := raw.Read(b)
 			if n > 0 {
-				if g.limit.WaitN(ctx, n) != nil {
+				if g.egress.Wait(ctx, q.ID, n) != nil {
 					return
 				}
 				if _, err := wc.Write(b[:n]); err != nil {
@@ -328,9 +345,25 @@ func (g *Gateway) run(ctx context.Context, c *websocket.Conn, q Login) {
 			}
 		}
 	}()
-	select {
-	case <-ctx.Done():
-	case <-v.ctx.Done():
-
+	// Pressure cannot evict an active relay. Recheck ownership and demand
+	// on the endpoint, which alone knows the actual service path.
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-v.ctx.Done():
+			return
+		case <-tick.C:
+			if g.waiting.Load() > 0 && len(g.active) == cap(g.active) {
+				p, end := context.WithTimeout(ctx, 5*time.Second)
+				err := c.Ping(p)
+				end()
+				if err != nil {
+					return
+				}
+			}
+		}
 	}
 }

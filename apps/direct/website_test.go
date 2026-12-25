@@ -272,7 +272,10 @@ func TestWebsiteLivePeer(t *testing.T) {
 		}
 		s.Domain = host
 		client, local := net.Pipe()
-		ab.slots <- struct{}{}
+		if !ab.reserve() {
+			t.Error("admission")
+			return
+		}
 		go ab.dial(ab.ctx, s, netip.AddrPort{}, local)
 		client.SetDeadline(time.Now().Add(12 * time.Second))
 		tc := tls.Client(client, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})

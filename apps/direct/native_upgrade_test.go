@@ -14,7 +14,7 @@ func TestDemandDesktop(t *testing.T) {
 	core := os.Getenv("LINKX_TEST_CORE")
 	factory := fabric.Factory(easytier.FixtureSeed)
 	if core != "" {
-		factory = fabric.NativeCore(core)
+		factory = supervisedCore(t)
 	}
 	for _, direct := range []bool{false, true} {
 		mode := "relay"

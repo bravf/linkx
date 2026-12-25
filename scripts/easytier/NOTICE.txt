@@ -5,7 +5,7 @@ Copyright EasyTier contributors. Distributed under GNU LGPL v3.
 LinkX changes (2026-12-25) restrict the build to the stream endpoint, remove
 packet and gateway startup, restrict temporary source reservations to loopback,
 avoid physical interface binding for manual loopback connections, adapt the
-platform build and add local discovery, identification and read-only timing
+platform build and add local discovery, identification and read-only timing and event counter
 diagnostics. Public endpoints use upstream STUN defaults, UDP port mapping
 (UPnP IGD / NAT-PMP), NAT classification, hole punching, retry scheduling
 and path selection. Local-only endpoints disable external discovery.

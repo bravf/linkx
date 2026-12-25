@@ -92,4 +92,5 @@ func (p *assistedPair) TargetPath() string {
 	return natCache.paths[id]
 }
 
+func (p *assistedPair) Events() Events   { return p.Pair.(*instance).Events() }
 func (p *assistedPair) Startup() Startup { return p.Pair.(*instance).Startup() }

@@ -125,6 +125,7 @@ func TestWakeRecovery(t *testing.T) {
 		m := &manager{links: map[string]*link{}}
 		l := m.newLink(false, "", "p")
 		m.links["p"] = l
+		l.lastPong = time.Now()
 		l.online = true
 		defer l.stop()
 		m.mu.Lock()
@@ -132,7 +133,7 @@ func TestWakeRecovery(t *testing.T) {
 		m.mu.Unlock()
 		time.Sleep(2 * time.Second)
 		if len(l.queue) != 1 {
-			t.Fatal("heartbeat retry")
+			t.Fatal("wake heartbeat")
 		}
 		m.mu.Lock()
 		l.checkWake(time.Now())
@@ -152,8 +153,12 @@ func TestWakeRecovery(t *testing.T) {
 		l.checkWake(time.Now())
 		m.mu.Unlock()
 		time.Sleep(5 * time.Second)
+		if l.ctx.Err() != nil {
+			t.Fatal("network change bypassed lease")
+		}
+		l.checkWake(time.Now().Add(controlLease))
 		if l.ctx.Err() == nil {
-			t.Fatal("dead peer not recycled")
+			t.Fatal("expired lease survived wake")
 		}
 	})
 }

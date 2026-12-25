@@ -82,12 +82,21 @@ func read(ctx context.Context, c *websocket.Conn, v any) error {
 	return json.Unmarshal(b, v)
 }
 func Dial(ctx context.Context, base, kind string, id Identity, peer, network string) (*websocket.Conn, error) {
+	return dial(ctx, base, kind, id, peer, network, nil)
+}
+
+// The gateway sends WebSocket pings on seed sockets only under pressure.
+// The hint is advisory. It cannot grant access or select a native route.
+func DialSeed(ctx context.Context, base string, id Identity, peer, network string, pressure func()) (*websocket.Conn, error) {
+	return dial(ctx, base, Seed, id, peer, network, func(context.Context, []byte) bool { pressure(); return true })
+}
+func dial(ctx context.Context, base, kind string, id Identity, peer, network string, onPing func(context.Context, []byte) bool) (*websocket.Conn, error) {
 	if len(id.Key) != ed25519.PrivateKeySize {
 		return nil, denied
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, base+kind, &websocket.DialOptions{HTTPClient: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}})
+	c, _, err := websocket.Dial(ctx, base+kind, &websocket.DialOptions{OnPingReceived: onPing, HTTPClient: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}})
 	if err != nil {
 		return nil, err
 	}

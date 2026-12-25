@@ -38,6 +38,10 @@ func (s Startup) Summary() string {
 	return "首次路径 " + kind + out
 }
 
+// Each fixed event slot carries a count and last elapsed millisecond.
+// Keep them separate on the wire so JavaScript never rounds a packed uint64.
+type Events [33][2]uint32
+type EventReporter interface{ Events() Events }
 type StartupReporter interface{ Startup() Startup }
 
 type Diagnostics struct {

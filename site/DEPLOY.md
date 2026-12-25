@@ -1,6 +1,6 @@
-# LinkX 0.31.0 发布与回滚
+# LinkX 0.32.0 发布与回滚
 
-官网为 https://linkx.mushayu.com/ 。本版只提供设备协议 `device-v5`。所有客户端都需要升级。保留原有设备目录、配对、授权和访问优先级。客户端首次访问已授权服务时按方向建立业务网络。
+官网为 https://linkx.mushayu.com/ 。本版只提供设备协议 `device-v5`。建议两端都升级。保留原有设备目录、配对、授权和访问优先级。客户端首次访问已授权服务时按方向建立业务网络。
 
 ## 生产拓扑
 
@@ -14,11 +14,11 @@ Nginx 通过 HTTPS 443 提供静态网站和 API。站点根目录为 `/srv/link
 
 设备目录为 `/var/lib/linkx-discovery/devices.json`。systemd 提供 StateDirectory，手工启动需要显式指定已有状态目录。目录及备份含设备绑定和申请，限制访问并置于网站之外。网关没有读取目录文件的需要。
 
-双方须分别认证、互相指定并加入同一房间。每个方向独占一个原生节点，全服最多同时运行 32 个，双向访问占两个。切到直连后仍保留引导。所有原生节点出站合计限速 1 MiB/s，突发 64 KiB。控制流量和外层协议开销另计。网关的 systemd 上限为 384 MiB、512 个任务，禁用交换。详见[验证记录](../docs/network-0.31.0.md)。
+双方须分别认证、互相指定并加入同一房间。每个方向独占一个原生节点，全服最多同时运行 32 个，双向访问占两个。满载时优先回收空闲或已确认直连的引导连接，等待窗口最多 20 秒。所有原生节点出站合计限速 1 MiB/s，突发 64 KiB。控制流量和外层协议开销另计。网关的 systemd 上限为 384 MiB、512 个任务，禁用交换。详见[验证记录](../docs/network-0.32.0.md)。
 
 ## 发布
 
-1. 在仓库根目录按[桌面构建说明](../apps/desktop/README.md)构建两端和源码包。使用说明源文件为 `apps/desktop/README.txt`。检查 DMG 内的网络组件与原生库、Windows 安装包内容和版本，运行[隔离测试](../docs/network-0.31.0.md)。
+1. 在仓库根目录按[桌面构建说明](../apps/desktop/README.md)构建两端和源码包。使用说明源文件为 `apps/desktop/README.txt`。检查 DMG 内的网络组件与原生库、Windows 安装包内容和版本，运行[隔离测试](../docs/network-0.32.0.md)。
 2. 统一发布脚本用于已有生产环境。确认旧站点符号链接、托管的 Nginx 配置、目录服务、设备库及 Linux 原生程序齐全。脚本默认校验并复用 `/usr/local/bin/linkx-easytier-core`。首次迁移使用已核验、一次性解压后的程序，指定远端 `LINKX_REMOTE_CORE=/tmp/linkx-<随机目录>/core-shared`。避免每个实例重复解压占用内存。
 3. 运行 `bash scripts/deploy-relay.sh`。脚本构建并校验两个 Go 程序、核对静态文件，备份现有配置和程序，更新 systemd、Nginx 及网站链接。服务重启会中断现有会话。保存输出中的回滚目录及站点路径。仅更新同一协议的静态网站时可以单独使用 `bash scripts/deploy-desktop-site.sh`。
 4. 确认两个 systemd 服务为 active 且无反复重启。健康请求应返回 `status=ok` 和 `protocol=device-v5`。统一脚本还核对两个 WebSocket 的认证挑战、目录接口及旧版 relay 和 pairs 的 404。再从公网对照首页、指南、文本说明和校验清单，下载全部制品与本地逐字节对比。最后用两台已授权设备访问真实服务，确认授权与数据路径。
@@ -28,7 +28,7 @@ Nginx 通过 HTTPS 443 提供静态网站和 API。站点根目录为 `/srv/link
 ```sh
 (
   set -eu
-  release="$PWD/releases/linkx-v0.31.0"
+  release="$PWD/releases/linkx-v0.32.0"
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   cd "$tmp"

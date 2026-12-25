@@ -309,6 +309,18 @@ func (s *instance) seedPort(ctx context.Context) (uint16, error) {
 		}
 	}
 }
+func (s *instance) Events() (out Events) {
+	name := C.CString(s.id)
+	defer C.free(unsafe.Pointer(name))
+	var v [33]C.U
+	if C.lx_events(name, &v[0]) == 0 {
+		for i, x := range v {
+			out[i] = [2]uint32{uint32(x >> 32), uint32(x)}
+		}
+	}
+	return
+}
+
 func (s *instance) Startup() Startup {
 	p := C.CString(s.id)
 	defer C.free(unsafe.Pointer(p))

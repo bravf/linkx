@@ -4,23 +4,15 @@ import (
 	"context"
 	"github.com/hashicorp/yamux"
 	"net"
-
-	"sync/atomic"
 )
 
-// A stream is pinned once a service label can have reached the peer. Only
-// probes and unlabeled stream opens are raced. No application bytes are replayed on another path.
-type traffic struct {
-	direct, relay atomic.Int32
-}
-
-func (l *link) track(relayed bool) func() {
-	n := &l.traffic.direct
-	if relayed {
-		n = &l.traffic.relay
+func track(c channel) func() {
+	n := networkOf(c)
+	if n == nil {
+		return func() {}
 	}
-	n.Add(1)
-	return func() { n.Add(-1) }
+	n.active.Add(1)
+	return func() { n.active.Add(-1) }
 }
 
 // Open may block on a mux write or a full SYN queue. The worker owns any
@@ -50,11 +42,4 @@ func openMux(ctx context.Context, s *yamux.Session) (net.Conn, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-}
-
-func onRelay(c channel) bool {
-	if n := networkOf(c); n != nil {
-		return n.route() == "relay"
-	}
-	return false
 }

@@ -9,6 +9,10 @@ import (
 // Sent only inside an authenticated, paired control connection. No addresses,
 // interface names, identifiers, free-form errors or native snapshots on wire.
 type pathReport struct {
+	Frozen        bool              `json:"frozen,omitempty"`
+	Inbound       *nativeTrace      `json:"inbound,omitempty"`
+	Outbound      *nativeTrace      `json:"outbound,omitempty"`
+	ActiveUnknown int32             `json:"activeUnknown"`
 	Drops         uint32            `json:"drops,omitempty"`
 	LastDrop      string            `json:"lastDrop,omitempty"`
 	RecoveryMS    int64             `json:"recoveryMS,omitempty"`
@@ -31,6 +35,9 @@ type pathReport struct {
 }
 
 func (d pathReport) valid() bool {
+	if !d.Inbound.valid() || !d.Outbound.valid() || d.ActiveUnknown < 0 || d.ActiveUnknown > 96 || int64(d.ActiveUnknown)+int64(d.ActiveRelay)+int64(d.ActiveDirect) > 96 {
+		return false
+	}
 	switch d.LastDrop {
 	case "", "closed", "timeout", "io":
 	default:
@@ -57,7 +64,26 @@ func (l *link) localReport() pathReport {
 	d.Stage, _ = l.demandStatus()
 	d.Performance = l.perf.report()
 	d.OnlineMS, d.DirectMS = l.onlineMS, l.directMS
-	d.ActiveDirect, d.ActiveRelay = l.traffic.direct.Load(), l.traffic.relay.Load()
+	d.Frozen = l.online && !l.admitting(time.Now())
+	for _, n := range []*demandNetwork{l.inbound, l.outbound} {
+		if n == nil || !n.current() {
+			continue
+		}
+		t := n.trace
+		if n.host {
+			d.Inbound = &t
+		} else {
+			d.Outbound = &t
+		}
+		switch n.route() {
+		case "direct":
+			d.ActiveDirect += n.active.Load()
+		case "relay":
+			d.ActiveRelay += n.active.Load()
+		default:
+			d.ActiveUnknown += n.active.Load()
+		}
+	}
 	if d.Stage == "direct" {
 		d.Code = 0
 	}
@@ -67,6 +93,12 @@ func (l *link) localReport() pathReport {
 
 func (l *link) heartbeat() message {
 	v := message{Kind: "ping", Stamp: time.Now().UnixMilli()}
+	if n := l.inbound; n != nil && n.route() == "direct" {
+		v.SharedDirect = n.request
+	}
+	if n := l.outbound; n != nil && n.route() == "direct" {
+		v.AccessDirect = n.request
+	}
 	{
 		d := l.localReport()
 		v.Report = &d
@@ -76,4 +108,40 @@ func (l *link) heartbeat() message {
 
 func (l *link) recordDiagnostic(d easytier.Diagnostics) {
 	l.diagnostic.Diagnostics = d
+}
+
+type natSample struct {
+	MS  uint32 `json:"ms"`
+	UDP string `json:"udp"`
+	TCP string `json:"tcp"`
+}
+type nativeTrace struct {
+	Events  easytier.Events `json:"events"`
+	History []natSample     `json:"history,omitempty"`
+}
+
+func (t *nativeTrace) valid() bool {
+	if t == nil {
+		return true
+	}
+	if len(t.History) > 8 {
+		return false
+	}
+	for _, v := range t.History {
+		if !easytier.ValidNAT(v.UDP) || !easytier.ValidNAT(v.TCP) {
+			return false
+		}
+	}
+	return true
+}
+func (t *nativeTrace) record(d easytier.Diagnostics, age time.Duration) {
+	h := t.History
+	if len(h) > 0 && h[len(h)-1].UDP == d.UDP && h[len(h)-1].TCP == d.TCP {
+		return
+	}
+	if len(h) == 8 {
+		h = h[1:]
+	}
+	// Published reports can be marshalled concurrently. Never mutate their arrays.
+	t.History = append(h[:len(h):len(h)], natSample{uint32(min(max(0, age.Milliseconds()), 1<<32-1)), d.UDP, d.TCP})
 }

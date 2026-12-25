@@ -7,41 +7,25 @@ import (
 
 func jitter(d time.Duration) time.Duration { return d*4/5 + rand.N(d*2/5+1) }
 
-func (l *link) networkChanged() {
-	if !l.online || l.ctx.Err() != nil {
-		return
-	}
-	select {
-	case l.queue <- l.heartbeat():
-	default:
-	}
-}
-
-// A wake/network notification alone is not a reason to tear down streams.
-// Give the old path a fresh heartbeat and one retry before reconnecting.
+// A network change invalidates cached path observations. Keep independent
+// service sessions and reattach the seed before probing the control lease.
 func (l *link) checkWake(now time.Time) {
 	if !l.online || l.ctx.Err() != nil {
 		return
 	}
-	l.wakeGeneration++
-	version := l.wakeGeneration
-	verify := func(retry bool) {
-		m := l.m
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if m.stopped || l.ctx.Err() != nil || m.links[l.peerID] != l || !l.online || version != l.wakeGeneration || !l.lastPong.Before(now) {
-			return
-		}
-		if retry {
-			select {
-			case l.queue <- l.heartbeat():
-			default:
-			}
-			return
-		}
-		m.log(l.name(), "网络变化后未收到回应，正在重新连接")
+	if !l.controlTick(now) {
 		l.cancel()
+		return
 	}
-	time.AfterFunc(1500*time.Millisecond, func() { verify(true) })
-	time.AfterFunc(4500*time.Millisecond, func() { verify(false) })
+	for _, n := range []*demandNetwork{l.inbound, l.outbound} {
+		if n != nil {
+			n.parked = false
+			n.directSince = time.Time{}
+			n.peerDirect = time.Time{}
+			n.path.Store("")
+		}
+	}
+	if l.m.bus == nil || l.m.bus.connected.Load() {
+		l.probeControl()
+	}
 }

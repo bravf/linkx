@@ -48,6 +48,10 @@ _Static_assert(sizeof(Addr)==20 && sizeof(Done)==16,"unsupported platform");
 #define DECLARE(name,...) static int (*f_##name)(__VA_ARGS__);
 API(DECLARE)
 typedef struct {const char *key, *value;} LXInfo;
+static int (*lx_events_fn)(const char*,U*,size_t);
+static int lx_events(const char *name,U *values) {
+    return lx_events_fn ? lx_events_fn(name,values,33) : -1;
+}
 static int (*lx_startup_fn)(const char*,U*,size_t);
 static int lx_startup(const char *name,U *values) {
     return lx_startup_fn ? lx_startup_fn(name,values,7) : -1;
@@ -65,6 +69,7 @@ static int lx_load(const char *path) {
     if(!lib)return 0;
 #define LOAD(name,...) f_##name=(__typeof__(f_##name))SYM(name);if(!f_##name)return 0;
     API(LOAD)
+    lx_events_fn=(__typeof__(lx_events_fn))SYM(linkx_events_v1);
     lx_startup_fn=(__typeof__(lx_startup_fn))SYM(linkx_startup_v1);
     // Optional telemetry must never disable the transport.
     lx_collect=(__typeof__(lx_collect))SYM(collect_network_infos);
