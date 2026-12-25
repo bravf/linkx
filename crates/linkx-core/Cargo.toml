@@ -1,0 +1,10 @@
+[package]
+name = "linkx-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Platform-independent routing and access policy for LinkX"
+
+[dependencies]
+ipnet = "2.11"
+

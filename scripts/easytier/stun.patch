@@ -1,0 +1,470 @@
+--- a/easytier-core/src/connectivity/stun/client.rs
++++ b/easytier-core/src/connectivity/stun/client.rs
+@@ -1,4 +1,6 @@
+ //! Portable STUN clients and NAT classification.
++
++mod linkx;
+ 
+ use std::{
+     collections::BTreeSet,
+@@ -635,10 +637,30 @@
+         self.detect_nat_type_with_socket(socket).await
+     }
+ 
++    pub(super) async fn linkx_detect(
++        &self,
++        tx: tokio::sync::oneshot::Sender<StunNatTypeDetectResult>,
++    ) -> anyhow::Result<StunNatTypeDetectResult> {
++        let socket = self.runtime.bind_udp(stun_udp_bind_options(
++            self.socket_context.clone(),
++            IpVersion::V4,
++            SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0),
++        )).await?;
++        self.linkx_collect(socket, Some(tx)).await
++    }
++
+     #[tracing::instrument(skip(self, socket))]
+     pub async fn detect_nat_type_with_socket(
+         &self,
+         socket: Arc<<R as VirtualUdpSocketFactory>::Socket>,
++    ) -> anyhow::Result<StunNatTypeDetectResult> {
++        self.linkx_collect(socket, None).await
++    }
++
++    async fn linkx_collect(
++        &self,
++        socket: Arc<<R as VirtualUdpSocketFactory>::Socket>,
++        early: Option<tokio::sync::oneshot::Sender<StunNatTypeDetectResult>>,
+     ) -> anyhow::Result<StunNatTypeDetectResult> {
+         let mut resolver = HostResolverIter::new(
+             self.dns.clone(),
+@@ -672,17 +694,7 @@
+             );
+         }
+ 
+-        let mut responses = Vec::new();
+-        while let Some(response) = tasks.join_next().await {
+-            if let Ok(Ok(response)) = response {
+-                responses.push(response);
+-            }
+-        }
+-        Ok(StunNatTypeDetectResult::new(
+-            StunTransport::Udp,
+-            socket.local_addr()?,
+-            responses,
+-        ))
++        Ok(linkx::collect(tasks, socket.local_addr()?, early).await)
+     }
+ }
+ 
+--- a/easytier-core/src/connectivity/stun/collector.rs
++++ b/easytier-core/src/connectivity/stun/collector.rs
+@@ -302,14 +302,66 @@
+                     servers,
+                     1,
+                 );
+-                let mut result = detector.detect_nat_type(0).await;
++                // The full detector remains live until all original requests finish.
++                // Only the first observation of a new instance may be provisional.
++                let first = udp_nat_test_result.read().unwrap().is_none();
++                let mut result = if first {
++                    let (tx, rx) = tokio::sync::oneshot::channel();
++                    let full = detector.linkx_detect(tx);
++                    tokio::pin!(full);
++                    let provisional = async {
++                        let mut sample = rx.await.ok()?;
++                        if sample.nat_type() == NatType::Symmetric {
++                            let server = *sample.collect_available_stun_server().first()?;
++                            let extra = detector.get_extra_bind_result(0, server).await.ok()?;
++                            if extra.recv_from_addr != server
++                                || extra.mapped_socket_addr?.ip() != *sample.public_ips().first()?
++                            {
++                                return None;
++                            }
++                            sample.extra_bind_test = Some(extra);
++                        }
++                        let second = detector.linkx_recheck(&sample).await;
++                        Some((sample, second))
++                    };
++                    tokio::select! {
++                        biased;
++                        done = &mut full => done,
++                        observation = provisional => {
++                            if let Some((sample, second)) = &observation {
++                                let sample = second.as_ref().unwrap_or(sample);
++                                *nat_test_time.write().unwrap() = unix_timestamp();
++                                *udp_nat_test_result.write().unwrap() = Some(sample.clone());
++                            }
++                            let mut done = full.await;
++                            if let (Ok(final_set), Some((early, second))) = (&mut done, observation) {
++                                if final_set.public_ips() == early.public_ips()
++                                    && final_set.min_port() == early.min_port()
++                                    && final_set.max_port() == early.max_port()
++                                {
++                                    final_set.extra_bind_test = early.extra_bind_test;
++                                    if let Some(confirmed) = second {
++                                        if final_set.linkx_accept_recheck(&confirmed) {
++                                            *final_set = confirmed;
++                                        }
++                                    }
++                                }
++                            }
++                            done
++                        }
++                    }
++                } else {
++                    detector.detect_nat_type(0).await
++                };
+                 tracing::debug!(?result, "finish udp nat type detect");
+ 
+                 let nat_type = result
+                     .as_ref()
+                     .map(StunNatTypeDetectResult::nat_type)
+                     .unwrap_or(NatType::Unknown);
+-                if nat_type == NatType::Symmetric {
++                if nat_type == NatType::Symmetric
++                    && result.as_ref().is_ok_and(|r| r.extra_bind_test.is_none())
++                {
+                     let old_result = result.as_mut().unwrap();
+                     tracing::debug!(?old_result, "start get extra bind result");
+                     for server in old_result.collect_available_stun_server() {
+--- /dev/null
++++ b/easytier-core/src/connectivity/stun/client/linkx.rs
+@@ -0,0 +1,337 @@
++//! LinkX: publish a fresh, provisional UDP observation without cancelling slow
++//! filtering checks. Only the final result can seed a short-lived timing hint.
++use super::{BindRequestResponse as Reply, StunNatTypeDetectResult as ResultSet, StunTransport};
++use std::{
++    collections::{BTreeSet, hash_map::RandomState},
++    hash::BuildHasher,
++    net::SocketAddr,
++    sync::{LazyLock, Mutex},
++    time::{Duration, Instant},
++};
++use tokio::{sync::oneshot, task::JoinSet};
++
++static HASH: LazyLock<RandomState> = LazyLock::new(RandomState::new);
++static LAST: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
++const TTL: Duration = Duration::from_secs(120);
++
++// A hint cannot supply a mapping, an endpoint, or a classification. Revalidate
++// two distinct IPv4 responders and the observed mapping shape on every run.
++fn key(set: &ResultSet) -> Option<u64> {
++    let mut servers = BTreeSet::new();
++    for r in &set.stun_resps {
++        let mapped = r.mapped_socket_addr?;
++        if !mapped.is_ipv4() || mapped.ip().is_unspecified() || mapped.port() == 0 {
++            return None;
++        }
++        if !r.change_ip && !r.change_port && r.recv_from_addr == r.stun_server_addr {
++            servers.insert(r.stun_server_addr.ip());
++        }
++    }
++    let ips = set.public_ips();
++    if servers.len() != 2 || ips.len() != 1 {
++        return None;
++    }
++    Some(HASH.hash_one((
++        servers,
++        ips,
++        set.is_cone(),
++        set.has_ip_changed_resp(),
++        set.has_port_changed_resp(),
++    )))
++}
++
++fn grace(set: &ResultSet, last: Option<(u64, Instant)>, now: Instant) -> Option<Duration> {
++    let fresh = key(set)?;
++    let warm =
++        last.is_some_and(|(prev, when)| prev == fresh && now.saturating_duration_since(when) < TTL);
++    let rtt = set.stun_resps.iter().map(|r| r.latency_us).max()?;
++    Some(
++        Duration::from_micros(u64::from(rtt) * 2).max(Duration::from_millis(if warm {
++            90
++        } else {
++            350
++        })),
++    )
++}
++
++pub(super) async fn collect(
++    mut tasks: JoinSet<anyhow::Result<Reply>>,
++    local: SocketAddr,
++    mut early: Option<oneshot::Sender<ResultSet>>,
++) -> ResultSet {
++    let mut set = ResultSet::new(StunTransport::Udp, local, Vec::new());
++    let enabled = early.is_some();
++    let mut deadline = None;
++    while !tasks.is_empty() {
++        let next = if let Some(at) = deadline {
++            match tokio::time::timeout_at(at, tasks.join_next()).await {
++                Ok(next) => next,
++                Err(_) => {
++                    if let Some(tx) = early.take() {
++                        if key(&set).is_some() {
++                            let _ = tx.send(set.clone());
++                        }
++                    }
++                    deadline = None;
++                    continue;
++                }
++            }
++        } else {
++            tasks.join_next().await
++        };
++        if let Some(Ok(Ok(reply))) = next {
++            set.stun_resps.push(reply);
++            if early.is_some() && deadline.is_none() {
++                let last = LAST.lock().ok().and_then(|v| *v);
++                deadline =
++                    grace(&set, last, Instant::now()).map(|d| tokio::time::Instant::now() + d);
++            }
++        }
++    }
++    if enabled {
++        if let Ok(mut last) = LAST.lock() {
++            *last = key(&set).map(|k| (k, Instant::now()));
++        }
++    }
++    set
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::proto::common::NatType;
++
++    fn reply(server: u8, public: u8, port: u16) -> Reply {
++        let addr = SocketAddr::from(([192, 0, 2, server], 3478));
++        Reply {
++            local_addr: SocketAddr::from(([10, 0, 0, 1], 4567)),
++            stun_server_addr: addr,
++            recv_from_addr: addr,
++            mapped_socket_addr: Some(SocketAddr::from(([203, 0, 113, public], port))),
++            changed_socket_addr: None,
++            change_ip: false,
++            change_port: false,
++            real_ip_changed: false,
++            real_port_changed: false,
++            latency_us: 12000,
++        }
++    }
++
++    #[test]
++    fn ambiguous_recheck_requires_independent_consistent_evidence() {
++        let mut initial = ResultSet::new(
++            StunTransport::Udp,
++            reply(1, 1, 9100).local_addr,
++            vec![reply(1, 1, 9100), reply(2, 1, 9320)],
++        );
++        initial.extra_bind_test = Some(reply(1, 1, 9500));
++        let mut next = ResultSet::new(
++            StunTransport::Udp,
++            reply(1, 1, 9600).local_addr,
++            vec![reply(1, 1, 9600), reply(2, 1, 9601)],
++        );
++        assert!(!initial.linkx_accept_recheck(&next));
++        for bad in [
++            reply(1, 2, 9602),
++            reply(1, 1, 9900),
++            reply(1, 1, 9600),
++            reply(3, 1, 9602),
++        ] {
++            next.extra_bind_test = Some(bad);
++            assert!(!initial.linkx_accept_recheck(&next));
++        }
++        for port in [9602, 9599] {
++            next.extra_bind_test = Some(reply(1, 1, port));
++            assert!(initial.linkx_accept_recheck(&next));
++        }
++        next.stun_resps.pop();
++        assert!(!initial.linkx_accept_recheck(&next));
++    }
++
++    #[test]
++    fn hint_requires_fresh_consistent_replies() {
++        let a = reply(1, 1, 9100);
++        let b = reply(2, 1, 9100);
++        let sample = |v| ResultSet::new(StunTransport::Udp, a.local_addr, v);
++        let good = sample(vec![a, b]);
++        let now = Instant::now();
++        let hint = Some((key(&good).unwrap(), now));
++        for invalid in [
++            vec![a],
++            vec![a, a],
++            vec![a, reply(2, 2, 9100)],
++            vec![
++                a,
++                Reply {
++                    change_port: true,
++                    ..b
++                },
++            ],
++            vec![
++                a,
++                Reply {
++                    mapped_socket_addr: None,
++                    ..b
++                },
++            ],
++            vec![
++                a,
++                Reply {
++                    recv_from_addr: a.recv_from_addr,
++                    ..b
++                },
++            ],
++            vec![a, reply(2, 1, 0)],
++        ] {
++            assert_eq!(grace(&sample(invalid), hint, now), None);
++        }
++        assert_eq!(
++            grace(&sample(vec![b, a]), hint, now),
++            Some(Duration::from_millis(90))
++        );
++        for changed in [
++            sample(vec![reply(1, 2, 9100), reply(2, 2, 9100)]),
++            sample(vec![a, reply(2, 1, 9101)]),
++            sample(vec![a, reply(3, 1, 9100)]),
++        ] {
++            assert_eq!(grace(&changed, hint, now), Some(Duration::from_millis(350)));
++        }
++        assert_eq!(
++            grace(&good, hint, now + TTL),
++            Some(Duration::from_millis(350))
++        );
++        let slow = sample(vec![
++            a,
++            Reply {
++                latency_us: 450000,
++                ..b
++            },
++        ]);
++        assert_eq!(grace(&slow, hint, now), Some(Duration::from_millis(900)));
++    }
++
++    #[tokio::test]
++    async fn delayed_filter_response_corrects_provisional_result() {
++        let a = reply(1, 1, 9100);
++        let mut tasks = JoinSet::new();
++        tasks.spawn(async move { Ok(a) });
++        tasks.spawn(async { Ok(reply(2, 1, 9100)) });
++        let (release, wait) = oneshot::channel();
++        tasks.spawn(async move {
++            wait.await.unwrap();
++            Ok(Reply {
++                real_port_changed: true,
++                change_port: true,
++                recv_from_addr: SocketAddr::from(([192, 0, 2, 1], 3479)),
++                ..a
++            })
++        });
++        let (tx, rx) = oneshot::channel();
++        let full = tokio::spawn(collect(tasks, a.local_addr, Some(tx)));
++        let first = tokio::time::timeout(Duration::from_secs(2), rx)
++            .await
++            .unwrap()
++            .unwrap();
++        assert_eq!(first.nat_type(), NatType::PortRestricted);
++        assert!(!full.is_finished());
++        release.send(()).unwrap();
++        assert_eq!(full.await.unwrap().nat_type(), NatType::Restricted);
++    }
++
++    #[tokio::test]
++    async fn one_responder_never_promotes() {
++        let a = reply(1, 1, 9100);
++        let mut tasks = JoinSet::new();
++        tasks.spawn(async move { Ok(a) });
++        tasks.spawn(async {
++            tokio::time::sleep(Duration::from_millis(450)).await;
++            anyhow::bail!("timeout")
++        });
++        let (tx, rx) = oneshot::channel();
++        let result = collect(tasks, a.local_addr, Some(tx)).await;
++        assert!(rx.await.is_err());
++        assert_eq!(result.nat_type(), NatType::Unknown);
++    }
++}
++
++// Re-observe an ambiguous symmetric mapping once on a fresh socket. No peer
++// inputs, saved ports, extra servers or unbounded background tasks.
++impl<R, D> super::UdpNatTypeDetector<R, D>
++where
++    R: super::StunSocketRuntime,
++    D: super::StunDnsRuntime + ?Sized,
++{
++    pub(crate) async fn linkx_recheck(&self, initial: &ResultSet) -> Option<ResultSet> {
++        use super::{IpVersion, StunClientBuilder, VirtualUdpSocket, stun_udp_bind_options};
++        use crate::proto::common::NatType;
++        if initial.nat_type() != NatType::Symmetric || key(initial).is_none() {
++            return None;
++        }
++        let mut servers = initial
++            .stun_resps
++            .iter()
++            .filter(|r| !r.change_ip && !r.change_port && r.recv_from_addr == r.stun_server_addr)
++            .map(|r| r.stun_server_addr);
++        let a = servers.next()?;
++        let b = servers.find(|s| s.ip() != a.ip())?;
++        let sample = async {
++            let socket = self
++                .runtime
++                .bind_udp(stun_udp_bind_options(
++                    self.socket_context.clone(),
++                    IpVersion::V4,
++                    SocketAddr::from(([0, 0, 0, 0], 0)),
++                ))
++                .await
++                .ok()?;
++            let builder = StunClientBuilder::new(socket.clone());
++            let (one, two) = tokio::join!(
++                builder.new_stun_client(a).bind_request(false, false),
++                builder.new_stun_client(b).bind_request(false, false)
++            );
++            let mut fresh = ResultSet::new(
++                StunTransport::Udp,
++                socket.local_addr().ok()?,
++                vec![one.ok()?, two.ok()?],
++            );
++            if key(&fresh).is_none()
++                || fresh.public_ips() != initial.public_ips()
++                || fresh.nat_type() != NatType::Symmetric
++            {
++                return None;
++            }
++            let extra = self.get_extra_bind_result(0, a).await.ok()?;
++            fresh.extra_bind_test = Some(extra);
++            initial.linkx_accept_recheck(&fresh).then_some(fresh)
++        };
++        tokio::time::timeout(Duration::from_millis(900), sample)
++            .await
++            .ok()
++            .flatten()
++    }
++}
++
++impl ResultSet {
++    pub(crate) fn linkx_accept_recheck(&self, fresh: &Self) -> bool {
++        use crate::proto::common::NatType;
++        let Some(extra) = fresh.extra_bind_test else {
++            return false;
++        };
++        let Some(mapped) = extra.mapped_socket_addr else {
++            return false;
++        };
++        self.nat_type() == NatType::Symmetric
++            && key(self).is_some()
++            && key(self) == key(fresh)
++            && extra.stun_server_addr == extra.recv_from_addr
++            && fresh
++                .collect_available_stun_server()
++                .contains(&extra.recv_from_addr)
++            && mapped.port() != 0
++            && fresh.public_ips() == [mapped.ip()]
++            && matches!(
++                fresh.nat_type(),
++                NatType::SymmetricEasyInc | NatType::SymmetricEasyDec
++            )
++    }
++}

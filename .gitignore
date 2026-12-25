@@ -1,0 +1,27 @@
+/target/
+**/target/
+**/node_modules/
+**/dist/
+**/.DS_Store
+
+# Local release output and generated network helpers
+/releases/
+/site/downloads/
+/apps/desktop/src-tauri/binaries/linkx-network-*
+/apps/desktop/src-tauri/binaries/wintun.dll
+
+# Runtime state, credentials and caches
+*.events
+*.log
+devices-v3.json*
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.key
+*.mobileprovision
+*.provisionprofile
+xcuserdata/
+__pycache__/
+*.py[cod]

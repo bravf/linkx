@@ -1,0 +1,14 @@
+LinkX includes a modified EasyTier v2.7.2 shared library.
+Upstream: https://github.com/EasyTier/EasyTier
+Revision: 2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c
+Copyright EasyTier contributors. Distributed under GNU LGPL v3.
+LinkX changes (2026-12-25) restrict the build to the stream endpoint, remove
+packet and gateway startup, restrict temporary source reservations to loopback,
+add local discovery, build identification and numeric startup diagnostics,
+adapt initial scheduling and preflight waits, wake on UDP candidate arrival,
+stop waiting for redundant signaling after transport setup, and overlap UDP mapping
+observations with background verification and one bounded recheck of ambiguous mappings. See the included
+patch, EasyTier-LICENSE.txt and GPL-3.0.txt. Source accompanies this release.
+You may modify the library and reverse engineer the combined work to debug
+your modifications. The packaged binary pins the library hash. When rebuilding
+use the digest of your own compatible build and re-sign the local bundle.

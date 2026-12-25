@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "resources": {
+      "binaries/wintun.dll": "wintun.dll",
+      "binaries/Wintun-LICENSE.txt": "Wintun-LICENSE.txt"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "installerHooks": "network.nsh"
+      }
+    }
+  }
+}

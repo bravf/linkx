@@ -1,0 +1,28 @@
+[package]
+name = "linkx-desktop"
+version = "0.27.1"
+description = "LinkX desktop client"
+authors = ["LinkX"]
+edition = "2024"
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "linkx_desktop_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+open = "5"
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+
+[dev-dependencies]
+ipnet = "2.11"
+linkx-core = { path = "../../../crates/linkx-core" }

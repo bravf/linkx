@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#051329">
+  <meta name="description" content="LinkX 让 Windows 和 Mac 跨网络访问彼此授权的局域网服务。在浏览器或终端使用原 IP，支持双向共享、加密直连和自动中继。">
+  <title>LinkX 远程组网｜用原 IP 访问异地局域网服务</title>
+  <link rel="stylesheet" href="/site.css?v=20261224">
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <linearGradient id="brand-blue" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#5df7ff"/><stop offset=".55" stop-color="#33abff"/><stop offset="1" stop-color="#275aff"/></linearGradient>
+      <g id="links" fill="none" stroke-width="7.3" stroke-linecap="round" transform="rotate(-40 24 24)">
+        <path d="M20 14H14a10 10 0 0 0 0 20h6M28 34h6a10 10 0 0 0 0-20h-6"/>
+        <path d="M16 24h16" stroke-width="6"/>
+      </g>
+      <symbol id="logo" viewBox="0 0 48 48"><use href="#links" stroke="url(#brand-blue)"/></symbol>
+      <symbol id="win" viewBox="0 0 24 24"><path fill="currentColor" d="M1 4l9-1.25v8.5H1zm10.5-1.46L23 1v10.25H11.5zM1 12.75h9v8.5L1 20zm10.5 0H23V23l-11.5-1.54z"/></symbol>
+      <symbol id="mac" viewBox="0 0 24 24"><path fill="currentColor" d="M17.04.75c.1 1.38-.54 2.78-1.35 3.73-.87 1.04-2.24 1.8-3.55 1.7-.15-1.32.47-2.71 1.28-3.64.87-1.02 2.39-1.74 3.62-1.79ZM20.98 8.28c-.2.13-3 1.76-2.97 5.06.04 3.92 3.47 5.19 3.51 5.2-.03.11-.55 1.88-1.81 3.67-1.03 1.48-2.07 2.9-3.73 2.93-1.63.04-2.16-.95-4.03-.95-1.86 0-2.45.92-4 .99-1.61.06-2.83-1.59-3.87-3.05C1.97 19.1.4 13.61 2.56 9.88c1.06-1.86 2.96-3.05 5.02-3.08 1.58-.02 3.06 1.05 4.04 1.05.97 0 2.78-1.28 4.67-1.1.8.03 3.05.31 4.69 1.53Z" transform="translate(1.4 -.1) scale(.93)"/></symbol>
+      <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    </defs>
+  </svg>
+  <header>
+    <div class="wrap bar">
+      <a href="#home" class="brand" aria-label="LinkX 首页"><svg aria-hidden="true"><use href="#logo"/></svg>LinkX</a>
+      <nav aria-label="主导航">
+        <a href="#home">首页</a><a href="#features">产品功能</a><a href="#scenes">使用场景</a><a href="#how">快速上手</a><a href="#limits">常见问题</a>
+      </nav>
+      <a href="#downloads" class="top-download"><svg aria-hidden="true"><use href="#down"/></svg>客户端下载</a>
+    </div>
+  </header>
+  <main>
+    <section class="hero" id="home">
+      <div class="wrap stage">
+        <div class="pitch">
+          <a class="release" href="#downloads"><span>v0.27.1</span> 共享服务按规则合并显示 <i></i></a>
+          <h1>远程访问内网<br><em>就像身在本地</em></h1>
+          <p>两台电脑配对后，在浏览器或终端里<br>用原来的 IP 或域名访问对方共享的服务。</p>
+          <div class="actions">
+            <a class="btn primary" href="/downloads/LinkX-Windows-x64-Setup.exe" download><svg aria-hidden="true"><use href="#win"/></svg>Windows 下载</a>
+            <a class="btn secondary" href="/downloads/LinkX-macOS-arm64.dmg" download><svg aria-hidden="true"><use href="#mac"/></svg>macOS 下载</a>
+          </div>
+          <div class="specs">Windows x64 <b></b> macOS 13+ · Apple 芯片 <a href="#downloads">安装与校验 <i></i></a></div>
+        </div>
+        <svg viewBox="-46 -34 870 540" class="devices" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="metal" x2=".15" y2="1"><stop stop-color="#afc9ed"/><stop offset=".14" stop-color="#5e7ba0"/><stop offset=".58" stop-color="#14233f"/><stop offset="1" stop-color="#42638d"/></linearGradient>
+            <linearGradient id="edge"><stop stop-color="#172139"/><stop offset=".04" stop-color="#aff4ff"/><stop offset=".09" stop-color="#364d72"/><stop offset=".6" stop-color="#0a142e"/><stop offset=".7" stop-color="#244273"/><stop offset=".72" stop-color="#a0dcff"/><stop offset=".78" stop-color="#304970"/><stop offset="1" stop-color="#0a1634"/></linearGradient>
+            <linearGradient id="alum" x1=".35" y1="0" x2=".64" y2="1"><stop stop-color="#394877"/><stop offset=".45" stop-color="#7c9cca"/><stop offset=".95" stop-color="#425a85"/><stop offset="1" stop-color="#8eb8ed"/></linearGradient>
+            <linearGradient id="blue-depth" x1="0" y1=".4" x2="1" y2=".65"><stop stop-color="#0c286b"/><stop offset=".45" stop-color="#095ab4"/><stop offset="1" stop-color="#060a35"/></linearGradient>
+            <linearGradient id="fold" x1=".2" y1="1" x2=".68" y2="0"><stop stop-color="#010c47"/><stop offset=".48" stop-color="#063bc5"/><stop offset=".8" stop-color="#188fff"/><stop offset="1" stop-color="#6ff4ff"/></linearGradient>
+            <linearGradient id="wave" x1="0" y1="0" x2=".7" y2="1"><stop stop-color="#050c29"/><stop offset=".42" stop-color="#083aba"/><stop offset=".76" stop-color="#007fff"/><stop offset=".93" stop-color="#30e4ff"/><stop offset="1" stop-color="#d0fbff"/></linearGradient>
+            <linearGradient id="silk" x1=".1" y1=".25" x2=".95" y2=".6"><stop stop-color="#275cff"/><stop offset=".25" stop-color="#091084"/><stop offset=".55" stop-color="#6732fa"/><stop offset=".87" stop-color="#068eff"/><stop offset="1" stop-color="#11d3ff"/></linearGradient>
+            <linearGradient id="orb" x1="0" y1=".1" x2=".8" y2="1"><stop stop-color="#a4f9ff"/><stop offset=".17" stop-color="#13aaff"/><stop offset=".55" stop-color="#2842ec"/><stop offset="1" stop-color="#0b094e"/></linearGradient>
+            <linearGradient id="circuit"><stop stop-color="#7d71ff"/><stop offset=".55" stop-color="#2d88ff"/><stop offset="1" stop-color="#2afaff"/></linearGradient>
+            <linearGradient id="lid" x1=".1" y1=".5" x2=".98" y2=".5"><stop stop-color="#e4fbff"/><stop offset=".22" stop-color="#8fb8f8"/><stop offset=".6" stop-color="#283551"/><stop offset="1" stop-color="#aceaff"/></linearGradient>
+            <radialGradient id="light"><stop stop-color="#197cff" stop-opacity=".88"/><stop offset="1" stop-color="#1657ea" stop-opacity="0"/></radialGradient>
+            <radialGradient id="cyan"><stop stop-color="#39dfff" stop-opacity=".82"/><stop offset="1" stop-color="#007bff" stop-opacity="0"/></radialGradient>
+            <radialGradient id="fade"><stop stop-color="white"/><stop offset=".58" stop-color="white" stop-opacity=".74"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+            <mask id="floor"><ellipse cx="389" cy="341" rx="434" ry="166" fill="url(#fade)"/></mask>
+            <filter id="glow" x="-60%" y="-100%" width="220%" height="300%"><feGaussianBlur stdDeviation="4"/></filter>
+            <filter id="mist" x="-40%" y="-100%" width="180%" height="300%"><feGaussianBlur stdDeviation="13"/></filter>
+            <clipPath id="panel"><rect x="6" y="6" width="282" height="174" rx="5"/></clipPath>
+            <clipPath id="display"><rect x="6" y="6" width="291" height="174" rx="4"/></clipPath>
+            <pattern id="keys" width="16.5" height="10.5" patternUnits="userSpaceOnUse"><rect width="14.6" height="9" rx="1.6" fill="#091328" stroke="#98baff" stroke-width=".65"/><path d="M5 4h4" stroke="#6b91cb" stroke-width=".9"/></pattern>
+            <pattern id="grid" width="148" height="56" patternUnits="userSpaceOnUse"><path d="M0 28 74 0l74 28-74 28z" fill="none" stroke="#4189ed" stroke-opacity=".36" stroke-width=".85"/><circle cx="74" cy="0" r="1.65" fill="#79eaff"/><circle cx="0" cy="28" r="1.65" fill="#79eaff"/></pattern>
+            <path id="wire" d="M232 376 416 436Q427 440 440 434L480 414M487 389l141-56q12-6 1-11l-23-9"/>
+            <path id="skyline" d="M231 144C291 7 467-6 572 101"/>
+            <g id="spark"><circle r="12" fill="#149dff" filter="url(#glow)"/><circle r="4" fill="#d3ffff"/><path d="M-21 0H21M0-13v26" stroke="#c1f5ff" stroke-width=".8"/></g>
+          </defs>
+          <!-- Light field and two routes across the desktop plane -->
+          <ellipse cx="510" cy="205" rx="434" ry="260" fill="url(#light)" opacity=".42"/>
+          <ellipse cx="367" cy="319" rx="435" ry="175" fill="url(#light)" opacity=".52"/>
+          <g mask="url(#floor)">
+            <path d="M-100 124h1060v445H-100z" fill="url(#grid)"/>
+            <path d="M-100 298 276 440q12 5 25 0L754 268q12-4 23 0l200 75M50 530 430 386l225 85m-621-25 238-90m363 40 258-98" fill="none" stroke="url(#circuit)" stroke-width="1.4"/>
+            <path d="m-45 425 285-108 329 124 323-122M145 160 767 396" stroke="#237dff" stroke-width="3" fill="none" filter="url(#glow)"/>
+          </g>
+          <ellipse cx="592" cy="311" rx="205" ry="39" fill="url(#cyan)" opacity=".76" transform="rotate(-10 592 311)"/>
+          <ellipse cx="202" cy="374" rx="206" ry="44" fill="#000716" opacity=".94" filter="url(#mist)" transform="rotate(12 202 374)"/>
+          <g fill="none" stroke-linecap="round">
+            <use href="#skyline" stroke="#367fde" stroke-width="1.4" stroke-dasharray="5 8"/>
+            <use href="#wire" stroke="#005aff" stroke-width="14" filter="url(#glow)"/>
+            <use href="#wire" stroke="url(#circuit)" stroke-width="6"/>
+            <use href="#wire" stroke="#b1ffff" stroke-width="2.1"/>
+          </g>
+          <use href="#spark" x="364" y="419"/><use href="#spark" x="574" y="353"/>
+          <!-- Desktop display and its brushed-metal foot -->
+          <g transform="translate(470 112) skewY(-14)">
+            <path d="M109 257l37-12 72 15-33 13h-76z" fill="#061e4e" filter="url(#glow)"/>
+            <path d="M83 246h108l27 14v4H111l-28-14z" fill="url(#edge)"/>
+            <path d="M83 246h108l27 14H111z" fill="url(#alum)" stroke="url(#lid)"/>
+            <path d="M110 185h66c-1 39-1 53 14 64h-66c-13-7-14-25-14-64" fill="url(#metal)" stroke="#96c0e8"/>
+            <rect x="5" y="-1" width="305" height="199" rx="10" fill="url(#metal)" stroke="url(#lid)" stroke-width="1.8"/>
+            <rect width="304" height="198" rx="9" fill="#030b19" stroke="url(#lid)" stroke-width="1.6"/>
+            <g clip-path="url(#display)">
+              <rect width="304" height="185" fill="url(#blue-depth)"/>
+              <path d="M-20 154C59 158 13 42 95 59S167 128 211 38 310 6 324 8V200H0Z" fill="url(#fold)"/>
+              <path d="M-5 119C48 129 31 11 93 36S154 148 218 75 297 50 335 59V190H0Z" fill="url(#wave)"/>
+              <path d="M-6 142C62 174 44 49 93 64S112 182 209 110 270 75 315 84V208H-10Z" fill="url(#fold)"/>
+              <path d="M-10 161C30 194 49 83 85 93S117 187 216 132 286 108 319 128V190H0Z" fill="url(#wave)"/>
+              <path d="M1 187Q62 95 101 144T241 149Q288 124 312 145V196H1Z" fill="url(#fold)"/>
+              <g fill="none" stroke="#8affff" stroke-width=".8" opacity=".55">
+                <path d="M-6 142C62 174 44 49 93 64S112 182 209 110 270 75 315 84"/>
+                <path d="M-10 161C30 194 49 83 85 93S117 187 216 132 286 108 319 128"/>
+              </g>
+              <rect x="123" y="62" width="58" height="58" rx="3" fill="#073fff" filter="url(#mist)"/>
+              <path d="M128 67h22v22h-22zm25 0h22v22h-22zm-25 25h22v22h-22zm25 0h22v22h-22z" fill="#fff"/>
+            </g>
+            <path d="M2 183h300v8q0 6-7 6H9q-7 0-7-6Z" fill="url(#edge)"/>
+            <circle cx="286" cy="190" r="1.3" fill="#3ff"/>
+          </g>
+          <!-- Mac notebook with keyboard, hinge and trackpad -->
+          <g transform="matrix(1 .274 .134 1 79 86)">
+            <rect width="301" height="204" x="-5" y="0" rx="12" fill="url(#metal)" stroke="url(#lid)" stroke-width="1.9"/>
+            <rect width="296" height="203" rx="11" fill="#020913" stroke="url(#lid)" stroke-width="1.4"/>
+            <g clip-path="url(#panel)" transform="scale(1.007 1.08)">
+              <rect width="300" height="185" fill="url(#silk)"/>
+              <path d="M-4-12C120 156 108 10 306 81V-9Z" fill="url(#orb)"/>
+              <path d="M-4 79C87 24 192 262 307-4V-10C161 167 151 52-4 28Z" fill="url(#wave)"/>
+              <path d="M-10 66C65 35 172 296 304 13V195H-5Z" fill="url(#orb)"/>
+              <path d="M-8 84C67 42 138 307 304 53V190H-7Z" fill="url(#silk)"/>
+              <path d="M-16 123C65 32 141 299 309 68V215H-8Z" fill="url(#wave)"/>
+              <path d="M-10 208C157 129 112 282 307 92V216H0Z" fill="url(#orb)"/>
+              <path d="M123 4h50v5q0 4-4 4h-42q-4 0-4-4z" fill="#030711"/>
+              <g fill="none" stroke="#95fcff" stroke-width=".8" opacity=".58">
+                <path d="M-10 66C65 35 172 296 304 13"/>
+                <path d="M-8 84C67 42 138 307 304 53"/>
+                <path d="M-16 123C65 32 141 299 309 68"/>
+              </g>
+              <ellipse cx="149" cy="91" rx="32" ry="37" fill="#0c1483" opacity=".42" filter="url(#mist)"/>
+              <use href="#mac" x="120" y="62" width="57" height="57" color="#fff"/>
+            </g>
+            <path d="M9 199h278" stroke="#475681" stroke-width="2"/>
+          </g>
+          <path d="M106 289 402 370v7L294 450q-5 4-14 2L-7 372q-7-2-7-11Z" fill="url(#edge)" stroke="#91bcff" stroke-width=".7"/>
+          <g transform="matrix(1 .274 -1 .64 106 289)">
+            <rect width="296" height="122" rx="6" fill="url(#alum)" stroke="url(#lid)" stroke-width="1.9"/>
+            <rect x="19" width="258" height="5" rx="2" fill="#000919"/>
+            <rect x="16" y="10" width="264" height="63" rx="3" fill="#314670"/>
+            <path d="M16 10h264v63H16z" fill="url(#keys)"/>
+            <rect x="95" y="63" width="96" height="9" rx="1" fill="#0b1727" stroke="#a2bfff" stroke-width=".7"/>
+            <rect x="93" y="78" width="110" height="38" rx="4" stroke="#2d4268" fill="#90aadb" fill-opacity=".3"/>
+            <path d="M122 121h52" stroke="#253654" stroke-width="2.5" stroke-linecap="round"/>
+          </g>
+          <path d="m365 401 12-8m5-3 9-6" stroke="#060c1c" stroke-width="3.4" stroke-linecap="round"/>
+          <!-- Illuminated hub -->
+          <g transform="translate(482 353)">
+            <ellipse cy="74" rx="120" ry="44" fill="url(#cyan)"/>
+            <path d="M-77 56 0 22l77 34v12L0 101l-77-33z" fill="#0e328e" stroke="#649dff"/>
+            <path d="M-77 56 0 22l77 34L0 90Z" fill="#0f61e2" stroke="#94eeff" stroke-width="2"/>
+            <path d="m-62 53 62 27 62-27" stroke="#36e7ff" stroke-width="8" fill="none" filter="url(#glow)"/>
+            <path d="m-54-9 54-23L54-9v60L0 75l-54-24Z" fill="url(#fold)" stroke="#46e6ff" stroke-width="2"/>
+            <path d="M0 14 54-9v60L0 75Z" fill="url(#wave)" stroke="#89efff" stroke-width="1.2"/>
+            <path d="M-54-9 0-32 54-9 0 14Z" fill="url(#brand-blue)" stroke="#adfcff" stroke-width="1.7"/>
+            <path d="m-47-9 47-20L47-9 0 11Z" fill="#7af7ff" opacity=".45"/>
+            <path d="M-48 45v-46l42 18v46z" fill="#235bff" opacity=".4"/>
+            <use href="#links" transform="matrix(.78 .335 0 .78 -46 5)" stroke="white"/>
+            <path d="m12 46 7-3m6-3 7-3m6-3 7-3" fill="none" stroke="#baffff" stroke-width="3.5" stroke-linecap="round"/>
+            <use href="#spark" x="0" y="14"/>
+          </g>
+          <g transform="translate(392 39)">
+            <ellipse rx="69" ry="62" fill="url(#cyan)" opacity=".55"/>
+            <path d="M0-31Q12-21 30-19L29 1Q27 24 0 37Q-28 24-29 1L-30-19Q-12-21 0-31Z" fill="url(#fold)" stroke="#96faff" stroke-width="2"/>
+            <path d="M0-24Q12-16 24-14C23 12 21 16 0 29Z" fill="#174ded" opacity=".36"/>
+            <path d="m-12 1 8 8 17-18" fill="none" stroke="white" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+          </g>
+          <use href="#spark" x="304" y="59"/>
+          <use href="#spark" x="473" y="45"/>
+        </svg>
+      </div>
+    </section>
+    <section class="features band" id="features">
+      <div class="wrap">
+        <h2>一次配对，双向互联</h2>
+        <div class="benefits">
+          <article>
+            <svg viewBox="0 0 64 64" aria-hidden="true"><rect x="6" y="10" width="42" height="31" rx="4" class="pale"/><path d="M11 35h32M27 42v8m-10 0h20"/><rect x="30" y="29" width="28" height="20" rx="2.5" class="solid"/><path d="M26 53h36"/><path d="M40 39h8m-3-3 3 3-3 3" class="white"/></svg>
+            <h3>多设备互联</h3><p>一台电脑可连接多台设备，<br>同时访问和共享服务。</p>
+          </article>
+          <article>
+            <svg viewBox="0 0 64 64" aria-hidden="true"><rect x="7" y="10" width="50" height="40" rx="5" class="pale"/><path d="M8 21h48M14 16h1m5 0h1m5 0h1"/><path d="m26 30 28 10-10 4-4 12Z" class="solid"/><path d="m44 44 10 11"/></svg>
+            <h3>原 IP 访问</h3><p>沿用收藏夹里的地址，<br>浏览器和终端直接用。</p>
+          </article>
+          <article>
+            <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 6Q22 13 9 14v15q0 19 23 29 23-10 23-29V14Q41 13 32 6Z" class="pale"/><path d="M25 29v-5a7 7 0 0 1 14 0v5"/><rect x="21" y="28" width="22" height="16" rx="3" class="solid"/><path d="M32 35v3" class="white"/></svg>
+            <h3>按设备授权</h3><p>选择开放的服务、IP 或网段，<br>只分享给指定设备。</p>
+          </article>
+          <article>
+            <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M18 48H15a12 12 0 0 1-1-24 18 18 0 0 1 35-1 13 13 0 0 1 0 25h-6" class="pale"/><path d="m35 20-15 19h11l-3 16 16-22H33Z" class="solid"/></svg>
+            <h3>加密直连优先</h3><p>直连不通时自动切换中继，<br>全程端到端加密。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+    <section class="band scenes" id="scenes">
+      <div class="wrap">
+        <h2>换个地方，照常工作</h2>
+        <div class="examples">
+          <input type="radio" name="example" id="office" checked aria-controls="office-example">
+          <input type="radio" name="example" id="ssh" aria-controls="ssh-example">
+          <input type="radio" name="example" id="nas" aria-controls="nas-example">
+          <div class="tabs"><label for="office">远程办公</label><label for="ssh">开发运维</label><label for="nas">家庭 NAS</label></div>
+          <article id="office-example">
+            <div><h3>在家打开公司的内部系统</h3><p>在公司电脑上把获准共享的 Web 服务授权给家里的电脑。回到家，打开浏览器，输入平时在公司用的地址就能继续工作。</p><a href="#how" class="more">了解连接步骤 <svg><use href="#arrow"/></svg></a></div>
+            <div class="demo" aria-label="浏览器访问示例">
+              <div class="window"><div class="chrome"><b></b><span>192.168.1.20:8080</span></div>
+                <div class="dash"><div class="rail"><svg><use href="#logo"/></svg><b></b><b></b><b></b></div><div class="chart">项目概览
+                  <svg viewBox="0 0 330 100" aria-hidden="true">
+                    <defs><linearGradient id="area" x2="0" y2="1"><stop stop-color="#418bff" stop-opacity=".45"/><stop offset="1" stop-color="#418bff" stop-opacity="0"/></linearGradient></defs>
+                    <path d="M0 10h330M0 44h330M0 78h330" stroke="#e5edff"/>
+                    <path d="M0 84C42 90 49 29 89 50S154 78 190 38 258 72 292 27Q309 4 330 6V100H0" fill="url(#area)"/>
+                    <path d="M0 84C42 90 49 29 89 50S154 78 190 38 258 72 292 27Q309 4 330 6" fill="none" stroke="#297dff" stroke-width="3.5"/>
+                  </svg></div></div></div>
+              <span class="status">内部系统 · 已接入</span>
+            </div>
+          </article>
+          <article id="ssh-example">
+            <div><h3>从终端连接远端服务器</h3><p>只需登录一台服务器时，单独共享它的 SSH 端口。服务自动接入后，继续用熟悉的终端和已有的 SSH 密钥登录。</p><a href="#how" class="more">了解连接步骤 <svg><use href="#arrow"/></svg></a></div>
+            <div class="demo" aria-label="SSH 连接示例"><div class="window terminal"><div class="chrome"><b></b>Terminal</div><samp><strong>~ $</strong> ssh dev@192.168.1.50<br>Welcome to Ubuntu<br><br><strong>dev@server:~$</strong> ▍</samp></div><span class="status">开发服务器 · 已接入</span></div>
+          </article>
+          <article id="nas-example">
+            <div><h3>出门也能打开家里的 NAS</h3><p>让家里装有 LinkX 的电脑保持在线，将 NAS 的管理端口共享给随身电脑。在外用浏览器打开原地址，登录自己的 NAS 账号即可查看文件。</p><a href="#how" class="more">了解连接步骤 <svg><use href="#arrow"/></svg></a></div>
+            <div class="demo" aria-label="NAS 网页示例"><div class="window"><div class="chrome"><b></b><span>192.168.1.30:5000</span></div><div class="folders"><span>照片</span><span>文档</span><span>备份</span></div></div><span class="status">家庭 NAS · 已接入</span></div>
+          </article>
+        </div>
+      </div>
+    </section>
+    <section class="band guide" id="how">
+      <div class="wrap">
+        <h2>三步开始远程访问</h2>
+        <div class="steps">
+          <article><b>01</b><h3>两台电脑配对</h3><p>在「添加设备」输入对方的 9 位设备 ID，可附上验证消息。对方在 30 天内核对 ID 并同意，双方无需同时在线。</p></article>
+          <article><b>02</b><h3>选择共享范围</h3><p>在「我的共享」粘贴地址，每行一项。核对端口和协议，再勾选允许访问的设备。</p></article>
+          <article><b>03</b><h3>使用原地址访问</h3><p>按系统提示完成网络授权。「我的设备」显示已接入后，就能用原地址访问。以后新增的服务会自动接入。</p></article>
+        </div>
+        <a class="more" href="/guide.html">查看完整使用说明 <svg><use href="#arrow"/></svg></a>
+      </div>
+    </section>
+    <section class="band downloads" id="downloads">
+      <div class="wrap">
+        <h2>下载 LinkX 客户端</h2>
+        <p class="sub"><span>LINKX · 0.27.1</span>两端升级后，每条共享规则显示为一行。点击地址复制，展开查看各端口的接入状态。安装前请退出旧版，已有配对和授权保留。</p>
+        <div class="packages">
+          <article>
+            <h3><svg><use href="#win"/></svg>Windows <small>x64</small></h3>
+            <p>请使用默认安装目录。安装时需管理员授权，包含 LinkX Network 服务和 Wintun。</p>
+            <a href="/downloads/LinkX-Windows-x64-Setup.exe" download class="btn primary"><svg><use href="#down"/></svg>下载 Windows 版</a>
+            <details><summary>查看 EXE 文件的 SHA-256</summary><code data-file="LinkX-Windows-x64-Setup.exe">467979d1cb12f7ef40b73d90a98565711e39d0ee244b00c7404cbf64c4d96ebb</code></details>
+          </article>
+          <article>
+            <h3><svg><use href="#mac"/></svg>macOS <small>Apple 芯片</small></h3>
+            <p>macOS 13 及以上。拖到「应用程序」后打开。首次接入或更新网络组件需管理员授权。</p>
+            <a href="/downloads/LinkX-macOS-arm64.dmg" download class="btn primary"><svg><use href="#down"/></svg>下载 macOS 版</a>
+            <details><summary>查看 DMG 文件的 SHA-256</summary><code data-file="LinkX-macOS-arm64.dmg">e476cdcf1e194be70a89bd858aaf6c076f3a837a506c64fdaa4ab87c70a8e616</code></details>
+          </article>
+        </div>
+        <p class="note">安装前请先<a href="/downloads/SHA256SUMS.txt">核对文件校验值</a>。Windows 版未经 Authenticode 签名，Mac 版仅有本机临时签名，未经 Apple Developer ID 签名或公证。系统可能拦截安装或提示未知发布者。</p>
+      </div>
+    </section>
+    <section class="band faq" id="limits">
+      <div class="wrap">
+        <h2>常见问题</h2>
+        <details><summary>配对后，对方能访问我的整个局域网吗？</summary><p>不能。只需一个服务时请写明端口，例如 192.168.1.109:8088。新建私有 IPv4 主机或网段共享时默认开放全部 TCP 和 UDP 端口，网段还包括以后加入的设备。请先核对授权范围。</p></details>
+        <details><summary>连接会经过云服务器吗？</summary><p>双方先通过云端交换短期连接信息，使用 LinkX 和 Cloudflare 的 STUN 服务获取公网地址和端口，再尝试直连。直连不通时会尝试加密中继，中继服务器转发 TLS 1.3 密文，可见连接地址、时长和流量。两端升级后，LinkX 会通过现有加密通道交换组网信息，继续尝试直连。「我的设备」显示新连接使用的路径。已打开的连接保留原路径。两端使用 0.12.0 及以上版本且备用通道就绪时，中继中断后可通过直连继续同步授权。</p></details>
+        <details><summary>不同网络的 IP 地址相同，访问的是哪一台？</summary><p>在「我的设备」拖动本地网络和已配对设备，按顺序匹配授权范围。默认本地第一，本机自身地址、网关等受保护地址仍保留。选定来源后连接失败不会改走其他设备。也可为单个服务开启独立入口，使用分配的本机端口访问指定设备。</p></details>
+        <details><summary>能共享哪些地址和协议？</summary><p>支持 TCP 和 UDP 单播。可填 IP、域名和指定端口，也可共享私有 IPv4 主机或网段，包括系统路由可达且获准共享的 VPN 目标。IPv4 主机和网段可单独允许 Ping，默认关闭。网站代理、回环地址和独立入口仅支持 TCP。暂不支持广播发现和组播。</p></details>
+        <details><summary>可以用域名访问 HTTPS 服务吗？</summary><p>可以。粘贴 https://example.com 默认只开放该主机的 TCP 443，输入 example.com 则默认包含子域名和 80、443 两个端口。共享覆盖整个端口，不限制路径。访问端使用临时域名映射，保留 HTTPS 证书校验。其他域名需要单独授权。</p></details>
+        <details><summary>网站能使用共享端的系统代理吗？</summary><p>网站默认跟随共享电脑的系统代理，可在高级设置中修改。支持无需认证的 HTTP CONNECT 和 SOCKS5，暂不支持 PAC 脚本。仅使用可信代理。直接填写域名加端口时，使用共享电脑的系统路由。</p></details>
+        <details><summary>关闭远程访问后，我的共享也会停止吗？</summary><p>不会。在「设置」关闭远程访问，只会停止本机接入对方的服务。要停止对外共享，请在「我的共享」停用对应规则。关闭窗口后 LinkX 仍在后台运行，从托盘或菜单栏退出才会断开全部连接。</p></details>
+      </div>
+    </section>
+  </main>
+  <footer><div class="wrap"><a href="#home" class="brand"><svg aria-hidden="true"><use href="#logo"/></svg>LinkX</a><a href="#downloads">客户端下载</a><a href="/guide.html">使用说明</a><a href="/downloads/LinkX-EasyTier-source.tar.gz" download>开源组件源码</a><a href="#home">返回顶部 ↑</a></div></footer>
+</body>
+</html>

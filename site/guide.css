@@ -1,0 +1,44 @@
+:root {
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  color: #112445;
+  --blue: #115edc;
+  --line: #dfe7f2;
+  -webkit-text-size-adjust: 100%;
+}
+* { box-sizing: border-box }
+body, h1, h2, p { margin: 0 }
+a { color: var(--blue); text-decoration: none }
+a:hover { text-decoration: underline; text-underline-offset: .2em }
+a:focus-visible { outline: 2px solid currentColor; outline-offset: 4px }
+.wrap { width: min(100% - 40px, 1040px); margin: auto }
+header { background: #081933 }
+header .wrap, footer { display: flex; align-items: center; justify-content: space-between; min-height: 68px; font-size: 15px }
+header a { color: white }
+.brand { display: flex; align-items: center; gap: 6px; font: bold 26px Arial, sans-serif; letter-spacing: -1px }
+.brand svg { width: 36px; height: 36px; color: #53c3ff }
+main { display: grid; grid-template-columns: 216px minmax(0,1fr); column-gap: 48px; align-items: start }
+.intro { grid-column: 1/-1; padding: 46px 0 32px; border-bottom: 1px solid var(--line) }
+h1 { font-size: clamp(30px,4vw,40px); line-height: 1.25 }
+.intro p { color: #53637d; margin-top: 10px; font-size: 15px }
+nav { position: sticky; top: 24px; margin-top: 36px; background: #f3f7ff; border-radius: 12px; padding: 12px }
+nav a { display: block; font-size: 15px; line-height: 1.6; padding: 10px 12px }
+article { line-height: 1.85; overflow-wrap: anywhere; color: #334661 }
+section { padding: 36px 0; border-bottom: 1px solid var(--line) }
+h2 { display: flex; align-items: baseline; gap: 12px; font-size: 23px; line-height: 1.45; color: #112445 }
+h2 span { color: var(--blue); font-size: 16px; font-variant-numeric: tabular-nums }
+article p { margin-top: .8em }
+.step, .point { margin-top: 1.4em }
+.step, strong { font-weight: 600; color: #112445 }
+.point { position: relative; padding-left: 16px }
+.point::before { content: ""; position: absolute; left: 0; top: .72em; width: 6px; height: 6px; border-radius: 50%; background: var(--blue) }
+footer { padding-bottom: env(safe-area-inset-bottom) }
+@media (max-width: 760px) {
+  main { display: block }
+  header .wrap { min-height: 58px }
+  .intro { padding: 28px 0 20px; border: 0 }
+  nav { margin: 0; position: static; display: flex; flex-wrap: wrap; padding: 5px 7px; gap: 0 6px }
+  nav a { padding: 9px 6px; font-size: 14px }
+  h2 { font-size: 21px }
+  section { padding: 26px 0 }
+  article { line-height: 1.8 }
+}
