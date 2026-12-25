@@ -16,7 +16,7 @@ func TestLocalRankAndPortSelection(t *testing.T) {
 	a.cfg.Self.ID, _ = randomID()
 	for _, id := range []string{"B", "C"} {
 		a.cfg.Peers = append(a.cfg.Peers, trust{device: device{ID: id, Paused: false}})
-		l := a.newLink(false, "", "", id)
+		l := a.newLink(false, "", id)
 		defer l.cancel()
 		a.links[id] = l
 		l.online = true
@@ -115,7 +115,7 @@ func TestDomainOrderAndAuthorization(t *testing.T) {
 	a.network = n
 	for i, domain := range []string{"*.Google.com.", "www.google.com"} {
 		id := a.cfg.Peers[i].ID
-		l := a.newLink(false, "", "", id)
+		l := a.newLink(false, "", id)
 		defer l.cancel()
 		a.links[id] = l
 		l.online = true

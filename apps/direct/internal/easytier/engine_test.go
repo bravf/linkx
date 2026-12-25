@@ -3,9 +3,6 @@ package easytier
 import (
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/google/uuid"
 )
 
 func TestPairConfig(t *testing.T) {
@@ -20,24 +17,19 @@ func TestPairConfig(t *testing.T) {
 		t.Fatal("endpoints must be distinct")
 	}
 	for _, doc := range []string{x, y} {
-		for _, field := range []string{"p2p_only = true", "disable_relay_data = true", "disable_upnp = true", "enable_exit_node = false", "accept_dns = false", "no_tun = true", "[secure_mode]", "enabled = true", name, key} {
+		for _, field := range []string{"p2p_only = false", "disable_relay_data = true", "private_mode = true", "use_smoltcp = true", `listeners = ["udp://0.0.0.0:0", "tcp://0.0.0.0:0"]`, "enable_exit_node = false", "accept_dns = false", "no_tun = true", "[secure_mode]", "enabled = true", name, key} {
 			if !strings.Contains(doc, field) {
 				t.Fatal("missing", field)
 			}
 		}
-		for _, s := range []string{"port_forward", "proxy_network", "socks5_proxy", "easytier.cn", "relay_all_peer_rpc = true"} {
+		for _, s := range []string{"stun_servers", "disable_upnp", "disable_p2p", "hole_punching", "enable_ipv6", "port_forward", "proxy_network", "socks5_proxy", "easytier.cn", "relay_all_peer_rpc = true"} {
 			if strings.Contains(doc, s) {
 				t.Fatal("unwanted setting", s)
 			}
 		}
 	}
-	if !strings.Contains(x, "tcp://127.0.0.1:23456") || strings.Count(y, LinkXSTUN) != 2 || strings.Count(y, CloudflareSTUN) != 1 || !strings.Contains(y, `tcp_stun_servers = ["linkx.mushayu.com:3478", "turn.cloudflare.com:3478", "global.turn.twilio.com:3478"]`) {
+	if !strings.Contains(x, "tcp://127.0.0.1:23456") || !strings.Contains(y, "tcp://127.0.0.1:23456") {
 		t.Fatal("unexpected rendezvous")
-	}
-	seed := &Engine{coordinator: true}
-	_, cfg, err := seed.config(false, name, key)
-	if err != nil || strings.Contains(cfg, "0.0.0.0") || strings.Contains(cfg, LinkXSTUN) || strings.Contains(cfg, CloudflareSTUN) || !strings.Contains(cfg, "disable_p2p = true") || !strings.Contains(cfg, "private_mode = true") {
-		t.Fatal("coordinator must be local only")
 	}
 	if _, _, err := (&Engine{}).config(true, name, key); err == nil {
 		t.Fatal("missing rendezvous accepted")
@@ -47,47 +39,18 @@ func TestPairConfig(t *testing.T) {
 	}
 }
 
-func TestRingIsScopedToLocalCoordinator(t *testing.T) {
-	name, key := strings.Repeat("a", 32), strings.Repeat("b", 32)
-	id := uuid.New()
-	host := Engine{seedID: id, seedPort: 23456}
-	seed := Engine{seedID: id, coordinator: true}
-	_, cfg, err := host.config(true, name, key)
-	if err != nil || !strings.Contains(cfg, "ring://"+id.String()) || strings.Contains(cfg, "tcp://127.0.0.1:23456") {
-		t.Fatal("host must use only the process-local connector")
-	}
-	_, guest, err := host.config(false, name, key)
-	if err != nil || strings.Contains(guest, id.String()) || !strings.Contains(guest, "tcp://127.0.0.1:23456") {
-		t.Fatal("guest must use only its authenticated bridge")
-	}
-	_, coord, err := seed.config(false, name, key)
-	if err != nil || !strings.Contains(coord, `instance_id = "`+id.String()+`"`) || strings.Contains(coord, CloudflareTCP) || strings.Contains(coord, TwilioTCP) {
-		t.Fatal("coordinator must not contact STUN")
-	}
-}
-
-func TestWatchOnlyRestartsStalledCoordination(t *testing.T) {
-	for _, host := range []bool{false, true} {
-		var w joinWatch
-		start := time.Now()
-		sample := func(d time.Duration, state string, want error) {
-			t.Helper()
-			if got := w.sample(start.Add(d*time.Second), state, host); got != want {
-				t.Fatalf("host=%v t=%d state=%s got %v want %v", host, d, state, got, want)
+func TestIsolatedEndpointsDisableNetworkDiscovery(t *testing.T) {
+	for _, e := range []Engine{{coordinator: true}, {local: true, listen: 23456}} {
+		for _, host := range []bool{false, true} {
+			_, doc, err := e.config(host, strings.Repeat("a", 32), strings.Repeat("b", 32))
+			if err != nil || strings.Contains(doc, "0.0.0.0") || !strings.Contains(doc, "tcp://127.0.0.1:") {
+				t.Fatal("local endpoints must stay on loopback", err)
 			}
-		}
-		sample(0, "waiting", nil)
-		sample(33, "waiting", nil)
-		sample(34, "both", nil)
-		sample(200, "connected", nil)
-		sample(201, "waiting", nil)
-		sample(230, "unavailable", nil)
-		sample(260, "waiting", nil)
-		if host {
-			sample(295, "waiting", ErrCoordination)
-		} else {
-			sample(295, "waiting", nil)
-			sample(325, "waiting", ErrCoordination)
+			for _, field := range []string{"stun_servers = []", "tcp_stun_servers = []", "stun_servers_v6 = []", "enable_ipv6 = false", "disable_upnp = true", "disable_p2p = true", "disable_tcp_hole_punching = true", "disable_udp_hole_punching = true", "private_mode = true"} {
+				if !strings.Contains(doc, "\n"+field+"\n") {
+					t.Fatal("missing local restriction", field)
+				}
+			}
 		}
 	}
 }

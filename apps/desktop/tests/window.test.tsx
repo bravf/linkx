@@ -53,6 +53,7 @@ const peer = {
   sent: 0,
   received: 0,
   latency: 12,
+  transport: "direct",
 };
 const state = {
   stamp: "v1",
@@ -85,7 +86,7 @@ it("separates device pairing from access and sharing", async () => {
   expect(ipc.mock.calls).toEqual([
     ["direct", { request: { action: "state" } }],
   ]);
-  expect(document.querySelectorAll("nav button").length).toBe(4);
+  expect(document.querySelectorAll("nav button").length).toBe(3);
   expect($("h1").textContent).toBe("我的设备");
   expect(document.querySelector("form")).toBeNull();
 
@@ -358,23 +359,38 @@ it("does not open a browser to a whole subnet or port zero", async () => {
 it("shows the current service transport and its own latency", async () => {
   await mount({
     ...state,
-    peers: [{ ...peer, transport: "easytier", latency: 7 }],
+    peers: [{ ...peer, transport: "direct", latency: 7 }],
   });
-  expect(document.body.textContent).toContain("已直连 · 7 ms");
+  expect(document.body.textContent).toContain("在线 · 7 ms");
+  await click(".settingsButton");
+  expect($(".diagnostics").textContent).toContain("已直连 · 7 ms");
   expect(document.body.textContent).not.toContain("EasyTier");
   expect(document.body.textContent).not.toContain("已中继");
 });
 
-it("distinguishes direct and relayed peers in the overview and device list", async () => {
+it("shows availability in the list and the service path in details", async () => {
   await mount({
     ...state,
-    peers: [peer, { ...peer, id: "relay", name: "远程 Mac", relayed: true }],
+    peers: [peer, { ...peer, id: "relay", name: "远程 Mac", transport: "relay" }],
   });
-  expect(document.body.textContent).toContain("已中继");
-  expect(document.body.textContent).toContain("已直连");
+  expect(document.body.textContent).not.toMatch(/已中继|已直连/);
+  await click('[aria-label="远程 Mac 的设备设置"]');
+  expect($(".diagnostics").textContent).toContain("已中继 · 12 ms");
   await click("nav button:first-child");
-  expect(document.body.textContent).toContain("已中继 · 12 ms");
-  expect(document.body.textContent).toContain("已直连 · 12 ms");
+  await click('[aria-label="家庭 Windows 的设备设置"]');
+  expect($(".diagnostics").textContent).toContain("已直连 · 12 ms");
+});
+
+it("does not present idle authorization sync as a direct or relay path", async () => {
+  await mount({ ...state, peers: [{ ...peer, transport: "idle", latency: 0,
+    localReport: { stage: "idle", attempts: 0, seconds: 0 } }] });
+  await click(".settingsButton");
+  expect($(".diagnostics").textContent).toContain("等待访问");
+  expect($(".diagnostics").textContent).not.toMatch(/已直连|已中继|并行通道/);
+  await click(".historyLink");
+  expect($("h1").textContent).toBe("访问记录");
+  await click("header .back");
+  expect($("h1").textContent).toBe("设备详情");
 });
 
 it("keeps separate entries opt-in and distinguishes TCP reachability from system access", async () => {
@@ -701,7 +717,7 @@ it("shows per-device transport, standby, peer version and source conflicts", asy
       {
         ...peer,
         version: "0.12.0",
-        transport: "easytier",
+        transport: "direct",
         control: "直连 · 已接管",
         engine: "已直连",
         pathFailure: "直连曾中断",
@@ -902,7 +918,7 @@ it("filters paused shares and copies without any recipients", async () => {
 });
 it("distinguishes negotiated network facts and copies only reduced diagnostics", async () => {
   const local = {
-    stage: "stream",
+    stage: "relay",
     udp: "SymmetricEasyInc",
     tcp: "",
     mapped: true,
@@ -930,7 +946,7 @@ it("distinguishes negotiated network facts and copies only reduced diagnostics",
     peers: [
       {
         ...peer,
-        version: "0.15.0",
+        version: "0.31.0",
         transport: "relay",
         relayed: true,
         reports: true,
@@ -943,11 +959,10 @@ it("distinguishes negotiated network facts and copies only reduced diagnostics",
   await click(".diagnostics summary");
   for (const value of [
     "对称型 · 端口递增",
-    "36 秒",
-    "UDP 打洞",
+    "服务路径由网络组件自动选择",
     "尚无虚拟网络路由",
     "等待通道超时",
-    "双方已接入",
+    "已中继",
   ]) {
     expect($(".pathCompare").textContent).toContain(value);
   }
@@ -957,109 +972,16 @@ it("distinguishes negotiated network facts and copies only reduced diagnostics",
   for (const secret of [peer.name, resource.ip, self.number, resource.name])
     expect(result).not.toContain(secret);
 });
-it("marks missing peer support instead of implying a failed remote probe", async () => {
-  const localReport = {
-    stage: "ice",
-    mapped: true,
-    ipv6: false,
-    udp: "",
-    tcp: "",
-    code: 0,
-  };
-  await mount({
-    ...state,
-    peers: [{ ...peer, version: "0.14.0", transport: "webrtc", localReport }],
-  });
-  await click(".settingsButton");
-  await click(".diagnostics summary");
-  expect($(".pathCompare").textContent).toContain("对端升级至 0.15.0");
-  expect($(".pathCompare").textContent).toContain("未检测");
-  expect(document.querySelector(".pathHint")).toBeNull();
-});
-
 it.each([
-  ["local", "本机端点未接入", "对端的直连组件"],
-  ["bridge", "等待协调通道", "建立协调通道"],
-  ["peer", "等待对端注册", "一个端点的注册"],
-])(
-  "identifies a stalled %s step before interpreting NAT",
-  async (join, label, hint) => {
-    const local = {
-      stage: "stream",
-      udp: "SymmetricEasyInc",
-      tcp: "Symmetric",
-      mapped: true,
-      ipv6: false,
-      coordinator: "connected",
-      join: "ready",
-      attempts: 35,
-      code: 5,
-      seconds: 32,
-      restarts: 1,
-    };
-    const remote = {
-      ...local,
-      udp: "Symmetric",
-      coordinator: "waiting",
-      join,
-      code: 2,
-    };
-    await mount({
-      ...state,
-      peers: [
-        {
-          ...peer,
-          version: "0.16.0",
-          transport: "relay",
-          relayed: true,
-          reports: true,
-          localReport: local,
-          remoteReport: remote,
-        },
-      ],
-    });
-    await click(".settingsButton");
-    await click(".diagnostics summary");
-    expect($(".pathHint").textContent).toContain(hint);
-    expect($(".pathHint").textContent).not.toContain("UDP 打洞");
-    expect($(".pathCompare").textContent).toContain(label);
-    expect($(".pathCompare").textContent).toContain("重建 1 次");
-  },
-);
-
-it("reports limited TCP and UDP options after coordination succeeded", async () => {
-  const local = {
-    stage: "stream",
-    udp: "SymmetricEasyInc",
-    tcp: "Symmetric",
-    mapped: true,
-    ipv6: false,
-    coordinator: "connected",
-    join: "ready",
-    attempts: 15,
-    code: 2,
-    seconds: 45,
-    restarts: 0,
-  };
-  const remote = { ...local, udp: "Symmetric", coordinator: "both" };
-  await mount({
-    ...state,
-    peers: [
-      {
-        ...peer,
-        version: "0.16.0",
-        transport: "relay",
-        relayed: true,
-        reports: true,
-        localReport: local,
-        remoteReport: remote,
-      },
-    ],
-  });
+  ["idle", "等待访问"], ["joining", "建立服务通道"], ["mixed", "直连和中继"],
+  ["unknown", "路径待确认"], [undefined, "路径待确认"],
+])("reports %s without assuming a direct connection", async (transport, label) => {
+  await mount({ ...state, peers: [{ ...peer, transport, localReport: {stage: transport || "unknown"} }] });
   await click(".settingsButton");
   await click(".diagnostics summary");
-  expect($(".pathHint").textContent).toContain("TCP 打洞");
-  expect($(".pathHint").textContent).toContain("UDP 打洞");
+  expect($(".pathCompare").textContent).toContain("等待对端报告");
+  expect($(".pathCompare").textContent).toContain(label);
+  expect($(".diagnostics").textContent).not.toMatch(/已直连|并行通道|直连备用|0\.15\.0/);
 });
 
 it("separates service traffic and authorization sync in direct diagnostics and clipboard", async () => {
@@ -1069,6 +991,7 @@ it("separates service traffic and authorization sync in direct diagnostics and c
     relayLanes: 2,
     onlineMS: 1847,
     directMS: 3120,
+    drops: 1, lastDrop: "closed", recoveryMS: 850, lastConnectMS: 320,
     activeDirect: 5,
     activeRelay: 1,
     mapped: true,
@@ -1089,8 +1012,8 @@ it("separates service traffic and authorization sync in direct diagnostics and c
     peers: [
       {
         ...peer,
-        transport: "easytier",
-        control: "加密中继 · 直连备用通道就绪",
+        transport: "direct",
+        control: "加密同步 · 按需组网",
         engine: "已直连",
         downloadRate: 2097152,
         uploadRate: 2048,
@@ -1109,12 +1032,10 @@ it("separates service traffic and authorization sync in direct diagnostics and c
   );
   await click(".pathFoot button");
   const copied = writeText.mock.calls[0][0];
-  expect(copied).toContain("服务访问 已直连 · 12 ms\n授权同步 加密中继");
-  expect(copied).toContain("并行通道 / 6/6 就绪 / 6/6 就绪");
-  expect(copied).toContain("活动连接 / 直连 5 · 中继 1");
-  expect(copied).toContain("首次可用 / 1.8 秒");
-  expect(copied).toContain("首次直连 / 3.1 秒");
-  expect(copied).toContain("可用到直连 / 1.3 秒 / 1.3 秒");
+  expect(copied).toContain("服务访问 已直连 · 12 ms\n授权同步 加密同步 · 按需组网");
+  expect(copied).toContain("授权同步就绪 / 1.8 秒");
+  expect(copied).toContain("首次观察到直连 / 3.1 秒");
+  expect(copied).not.toMatch(/并行通道|活动连接|可用到直连|中继数据通道/);
   expect(copied).toContain("下载 2.0 MB/s · 上传 2.0 KB/s");
   expect(copied).toContain("静态资源压缩 本次连接已节省 1.0 MB");
   expect(copied).not.toMatch(/EasyTier|WebRTC/i);
@@ -1125,7 +1046,8 @@ it("presents old path events without the implementation name", async () => {
     ...state,
     logs: [{ at: 1, device: "工作站", event: "新连接已切换到 EasyTier 直连" }],
   });
-  await click("nav button:nth-child(3)");
+  await click("nav button:nth-child(2)");
+  await click(".historyLink");
   expect($(".log b").textContent).toBe("新连接已切换到直连");
 });
 
@@ -1162,11 +1084,11 @@ it("keeps phase timing and actual path counters in the copyable diagnostics", as
   await mount({ ...state, peers: [{ ...peer, localReport, reports: true }] });
   await click(".settingsButton");
   await click(".diagnostics summary");
-  expect($(".pathCompare").textContent).toContain("2 条 · 按需调整");
+  expect($(".pathCompare").textContent).not.toContain("并行通道");
   await click(".pathFoot button");
   const report = writeText.mock.calls[0][0];
-  expect(report).toContain("直连流量 / 3.00 MiB / —");
-  expect(report).toContain("中继流量 / 512 B / —");
+  expect(report).not.toContain("直连流量");
+  expect(report).not.toContain("中继流量");
   expect(report).toContain("首字节 / 123 ms / —");
   expect(report).toContain("本端接入协调节点 / 56 ms / —");
   expect(report).toContain("底层路径接入 / 4.6 秒 / —");
@@ -1381,4 +1303,28 @@ it("updates the selected grant after a withdrawal without retaining stale operat
     peer: "win",
     https: true,
   });
+});
+
+it("counts active visitors once and separates incoming from outgoing history", async () => {
+  await mount({
+    ...state,
+    peers: [{...peer, sharing: {recent: true, open: 6, upload: 2048}}],
+    rules: [{...resource, enabled: true, available: true, peers: [peer.id]}],
+    logs: [
+      {at: 4, device: "A", event: "本机访问 · 文档"},
+      {at: 3, device: "A", event: "对方访问 · 看板"},
+      {at: 1, device: "A", event: "设备上线"},
+    ],
+  });
+  await click("nav button:nth-child(2)");
+  expect($(".usage summary").textContent).toContain("1 台正在访问");
+  expect($(".usage summary").textContent).toContain("2.0 KB/s");
+  expect($(".usage .row").textContent).toContain("6 条连接");
+  await click(".historyLink");
+  await click(".shareFilters button:nth-child(2)");
+  expect(document.querySelectorAll(".log")).toHaveLength(1);
+  expect($(".log").textContent).toContain("本机访问");
+  await click(".shareFilters button:nth-child(3)");
+  expect(document.querySelectorAll(".log")).toHaveLength(1);
+  expect($(".log").textContent).toContain("对方访问");
 });

@@ -85,7 +85,7 @@ for proto in (socket.SOCK_DGRAM,socket.SOCK_STREAM):
   print(proto.name,'binding verified')
 PY
 test "$before" = "$(systemctl show -p InvocationID --value linkx-discovery)"
-curl -fsS --noproxy '*' --max-time 8 --resolve linkx.mushayu.com:443:127.0.0.1 https://linkx.mushayu.com/api/v1/health | grep -F '"relay":"wss-v1"'
+curl -fsS --noproxy '*' --max-time 8 --resolve linkx.mushayu.com:443:127.0.0.1 https://linkx.mushayu.com/api/v1/health | grep -F '"protocol":"device-v5"'
 trap - ERR
 REMOTE
 (cd cloud && LINKX_PUBLIC_STUN=1 go test -count=1 -v -run '^TestPublicBinding$' ./cmd/linkx-stun)

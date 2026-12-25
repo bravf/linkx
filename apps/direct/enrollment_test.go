@@ -11,7 +11,7 @@ import (
 )
 
 func TestOfflineApplications(t *testing.T) {
-	testDiscovery(t)
+
 	root := t.TempDir()
 	path := filepath.Join(root, "cloud.json")
 	var server *httptest.Server
@@ -188,7 +188,7 @@ func TestWithdrawAndBlock(t *testing.T) {
 // could read the response. Neither losing the reply nor redelivery may
 // require a second approval or restore a subsequently removed device.
 func TestApprovalDeliveryAfterRestart(t *testing.T) {
-	testDiscovery(t)
+
 	store, err := d.New(filepath.Join(t.TempDir(), "state"))
 	if err != nil {
 		t.Fatal(err)

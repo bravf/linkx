@@ -25,7 +25,7 @@ func TestDeploymentMux(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for path, want := range map[string]int{"/api/v1/devices": 405, "/api/v1/health": 200, "/api/v1/relay": 403} {
+		for path, want := range map[string]int{"/api/v1/devices": 405, "/api/v1/health": 200, "/api/v1/relay": 404, "/api/v1/pairs": 404} {
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 			if w.Code != want {

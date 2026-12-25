@@ -14,6 +14,11 @@ import (
 	"time"
 )
 
+// Only these fixed, user-facing messages may cross the UI boundary.
+type componentIssue string
+
+func (e componentIssue) Error() string { return string(e) }
+
 type route struct {
 	link  *link
 	svc   service
@@ -159,7 +164,10 @@ func (m *manager) startNetwork(launch func(string, []string) error) error {
 	go func() {
 		err := launch(filepath.Join(filepath.Dir(path), "linkx-network"), []string{ln.Addr().String(), cert, token})
 		if err != nil {
+			var issue componentIssue
 			switch {
+			case errors.As(err, &issue):
+				n.fail(issue.Error())
 			case errors.Is(err, netservice.ErrBusy):
 				n.fail("网络组件正在被另一个会话使用，请结束该会话后重试。")
 			case !canManageComponent:

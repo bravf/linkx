@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-type packetPair struct{ easytier.PacketFactory }
-
 // Takes ownership of the manager lock from handle. Both the helper's current
 // route and the desired snapshot must agree before admitting a new flow.
 func (n *network) handlePacket(c net.Conn, kind, proto string, a netip.AddrPort, local []netip.Prefix) {
@@ -79,13 +77,19 @@ func (l *link) packetHandshake(c channel, client bool) (*packetWire, error) {
 	var mine, other [19]byte
 	mine[0] = 27
 	offer := func() {
-		if f := l.packetPair.Load(); f != nil && !onRelay(c) && l.preferred.Load() != nil {
-			if socket, e := f.OpenPacket(); e == nil {
-				w.sock = socket
-				binary.BigEndian.PutUint16(mine[1:], socket.Port())
-				rand.Read(w.receiveTag[:])
-				copy(mine[3:], w.receiveTag[:])
-			}
+		var factory easytier.PacketFactory
+		if n := networkOf(c); n != nil {
+			factory = n.packets
+
+		}
+		if factory == nil {
+			return
+		}
+		if socket, e := factory.OpenPacket(); e == nil {
+			w.sock = socket
+			binary.BigEndian.PutUint16(mine[1:], socket.Port())
+			rand.Read(w.receiveTag[:])
+			copy(mine[3:], w.receiveTag[:])
 		}
 	}
 	read := func() error {
@@ -120,6 +124,9 @@ func (l *link) packetHandshake(c channel, client bool) (*packetWire, error) {
 	if err != nil {
 		return nil, err
 	}
+	if w.sock == nil {
+		return nil, errors.New("原生数据报未就绪")
+	}
 	return w, nil
 }
 func (w *packetWire) Close() error {
@@ -144,23 +151,7 @@ func (w *packetWire) Write(payload []byte) (int, error) {
 		}
 		return len(payload), nil
 	}
-	w.SetWriteDeadline(time.Now().Add(3 * time.Second))
-	// Streams and SCTP messages are limited to 16 KiB. Preserve datagram
-	// boundaries, including empty datagrams, independently of TCP FIN frames.
-	left := payload
-	for {
-		n := min(16382, len(left))
-		b := make([]byte, n+2)
-		binary.BigEndian.PutUint16(b, uint16(len(left)))
-		copy(b[2:], left[:n])
-		if _, err := w.channel.Write(b); err != nil {
-			return 0, err
-		}
-		left = left[n:]
-		if len(left) == 0 {
-			return len(payload), nil
-		}
-	}
+	return 0, net.ErrClosed
 }
 func (w *packetWire) Read(b []byte) (int, error) {
 	if w.sock != nil {
@@ -174,26 +165,7 @@ func (w *packetWire) Read(b []byte) (int, error) {
 			}
 		}
 	}
-	pos, remaining := 0, -1
-	var frame [16384]byte
-	for {
-		n, err := w.channel.Read(frame[:])
-		if err != nil {
-			return 0, err
-		}
-		if n < 2 {
-			return 0, io.ErrUnexpectedEOF
-		}
-		size := int(binary.BigEndian.Uint16(frame[:]))
-		if remaining >= 0 && size != remaining || size+pos > min(netipc.PacketMax, len(b)) || n-2 != min(16382, size) {
-			return 0, io.ErrShortBuffer
-		}
-		pos += copy(b[pos:], frame[2:n])
-		remaining = size - (n - 2)
-		if remaining == 0 {
-			return pos, nil
-		}
-	}
+	return 0, net.ErrClosed
 }
 func pumpPackets(ctx context.Context, edge, wire io.ReadWriteCloser, l *link) {
 	ctx, cancel := context.WithCancel(ctx)
@@ -228,6 +200,9 @@ func pumpPackets(ctx context.Context, edge, wire io.ReadWriteCloser, l *link) {
 			}
 			idle.Reset(netipc.PacketIdle)
 			if l != nil {
+				if _, server := edge.(*net.UDPConn); server {
+					l.usage.add(n, out)
+				}
 				if out {
 					if w != nil && w.sock != nil {
 						l.nativeDatagrams.Add(1)
@@ -307,5 +282,6 @@ func (l *link) servePacket(g *grant, t target, c channel) {
 	}
 	defer l.track(onRelay(c))()
 	l.event("对方访问 · " + g.svc.Name + " · UDP")
+	defer l.usage.start()()
 	pumpPackets(g.ctx, dst, w, l)
 }

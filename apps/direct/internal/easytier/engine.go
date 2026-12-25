@@ -15,26 +15,17 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 const port = 19431
 
-// These slots bind only inside the pair's private, user-space network.
-// There is no host listener and callers cannot supply a destination.
-const DataLanes = 6
-
-type LaneConnector interface {
-	ConnectLane(context.Context, int) (net.Conn, error)
-}
-
 var ErrUnavailable = errors.New("直连组件不可用")
 
 type Engine struct {
-	seedPort    uint16
-	seedID      uuid.UUID
+	seedPort uint16
+
 	coordinator bool
+	foreign     string
 	local       bool
 	listen      uint16
 }
@@ -101,18 +92,27 @@ func (e *Engine) config(host bool, name, secret string) (string, string, error) 
 		role = 3
 	}
 	id := fmt.Sprintf("lx-%s-%d", name, role)
-	var listen, stun, tcpStun, peer, instanceID string
-	local := e.local || e.coordinator
+	var listen, peer string
+	// Omit every discovery override on real endpoints. In EasyTier an
+	// explicit STUN list (even an empty one) changes IPv6 fallback too.
+	var discovery, restrictions string
+	if e.local || e.coordinator {
+		discovery = `stun_servers = []
+stun_servers_v6 = []
+tcp_stun_servers = []
+`
+		restrictions = `enable_ipv6 = false
+disable_upnp = true
+disable_p2p = true
+disable_tcp_hole_punching = true
+disable_udp_hole_punching = true
+`
+	}
 	link := func(p uint16) string { return fmt.Sprintf("[[peer]]\nuri = \"tcp://127.0.0.1:%d\"\n", p) }
 	if e.coordinator {
-		if e.seedID != uuid.Nil {
-			instanceID = fmt.Sprintf("instance_id = %q\n", e.seedID.String())
-		}
 		listen = `"tcp://127.0.0.1:0"`
 	} else {
-		if host && e.seedID != uuid.Nil {
-			peer = fmt.Sprintf("[[peer]]\nuri = \"ring://%s\"\n", e.seedID)
-		} else if e.seedPort != 0 {
+		if e.seedPort != 0 {
 			peer = link(e.seedPort)
 		}
 		if e.local {
@@ -129,19 +129,14 @@ func (e *Engine) config(host bool, name, secret string) (string, string, error) 
 			if e.seedPort == 0 {
 				return "", "", ErrUnavailable
 			}
-			stun = fmt.Sprintf("%q, %q", LinkXSTUN, CloudflareSTUN)
-			tcpStun = fmt.Sprintf("%q, %q, %q", LinkXSTUN, CloudflareTCP, TwilioTCP)
 			listen = `"udp://0.0.0.0:0", "tcp://0.0.0.0:0"`
 		}
 	}
-	return id, instanceID + fmt.Sprintf(`instance_name = %q
+	cfg := fmt.Sprintf(`instance_name = %q
 hostname = "linkx-%d"
 ipv4 = "10.144.0.%d/24"
 listeners = [%s]
-stun_servers = [%s]
-stun_servers_v6 = []
-tcp_stun_servers = [%s]
-[network_identity]
+%s[network_identity]
 network_name = "lx-%s"
 network_secret = %q
 %s
@@ -153,20 +148,23 @@ private_mode = true
 relay_all_peer_rpc = false
 use_smoltcp = true
 enable_encryption = true
-enable_ipv6 = %t
 enable_exit_node = false
 accept_dns = false
-disable_upnp = true
-disable_relay_data = true
+disable_relay_data = %t
 relay_network_whitelist = ""
 disable_kcp_input = true
 disable_quic_input = true
-p2p_only = true
-disable_p2p = %t
-disable_tcp_hole_punching = %t
-disable_udp_hole_punching = %t
+p2p_only = %t
 multi_thread = false
-`, id, role, role, listen, stun, tcpStun, name, secret, peer, !local, local, local, local), nil
+%s`, id, role, role, listen, discovery, name, secret, peer, !e.coordinator, false, restrictions)
+	if e.coordinator && e.foreign != "" {
+		if !valid(e.foreign) {
+			return "", "", ErrUnavailable
+		}
+		cfg = strings.Replace(cfg, "private_mode = true", "private_mode = false", 1)
+		cfg = strings.Replace(cfg, `relay_network_whitelist = ""`, `relay_network_whitelist = "lx-`+e.foreign+`"`, 1)
+	}
+	return id, cfg, nil
 }
 
 // Poll a newly started local instance quickly without shortening its
@@ -189,36 +187,6 @@ func pause(ctx context.Context) error {
 	case <-time.After(250 * time.Millisecond):
 		return nil
 	}
-}
-
-// WebRTC and EasyTier share UDP servers. TCP Binding needs two distinct
-// responders. Only STUN is used, never TURN allocation or peer registration.
-const (
-	LinkXSTUN      = "linkx.mushayu.com:3478"
-	CloudflareSTUN = "stun.cloudflare.com:3478"
-	CloudflareTCP  = "turn.cloudflare.com:3478"
-	TwilioTCP      = "global.turn.twilio.com:3478"
-)
-
-// Let the host recover first, so both ends do not rebuild in lockstep.
-type joinWatch struct{ since, next time.Time }
-
-func (w *joinWatch) sample(now time.Time, state string, host bool) error {
-	if state != "waiting" {
-		w.since = time.Time{}
-		return nil
-	}
-	if w.since.IsZero() {
-		w.since = now
-	}
-	timeout := 65 * time.Second
-	if host {
-		timeout = 35 * time.Second
-	}
-	if now.Sub(w.since) >= timeout {
-		return ErrCoordination
-	}
-	return nil
 }
 
 type PacketSocket interface {

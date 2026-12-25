@@ -3,12 +3,11 @@ package main
 import (
 	"bytes"
 	"compress/flate"
-	"context"
+
 	"fmt"
-	"github.com/hashicorp/yamux"
-	"io"
+
 	"math/rand/v2"
-	"net"
+
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -136,44 +135,3 @@ func TestRateSample(t *testing.T) {
 
 // AcceptBacklog=1. The peer can still ping, but hasn't acknowledged the
 // first stream and therefore the second SYN cannot proceed.
-func TestHedgeBlockedOpen(t *testing.T) {
-	x, y := net.Pipe()
-	cfg := yamux.DefaultConfig()
-	cfg.AcceptBacklog = 1
-	cfg.LogOutput = io.Discard
-	a, err := yamux.Client(x, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
-	b, err := yamux.Server(y, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b.Close()
-	c, err := a.Open()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	if _, err := a.Ping(); err != nil {
-		t.Fatal(err)
-	}
-	p := &lanePool{}
-	p.paths[0] = &directPath{mux: a}
-	p.paths[1] = &directPath{mux: labMux(t, false)}
-	p.paths[1].meter.add(1<<20, 0)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	start := time.Now()
-	stream := p.open(ctx)
-	if stream == nil {
-		t.Fatal("no stream")
-	}
-	defer stream.Close()
-	elapsed := time.Since(start)
-	if stream.(*pathConn).path != p.paths[1] || elapsed >= 300*time.Millisecond || elapsed < 50*time.Millisecond {
-		t.Fatal(elapsed)
-	}
-	t.Log("busy SYN queue avoided in", elapsed)
-}

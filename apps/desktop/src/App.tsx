@@ -74,13 +74,11 @@ type Rule = Service & {
 type Peer = Device & {
   localReport?: PathReport;
   remoteReport?: PathReport;
-  reports?: boolean;
   version?: string;
-  engine?: string;
   control?: string;
   pathFailure?: string;
-  transport?: "webrtc" | "easytier" | "relay";
-  relayed: boolean;
+  transport?: "relay" | "direct" | "idle" | "joining" | "unknown" | "mixed";
+  sharing?: { recent: boolean; open: number; upload: number };
   status: "online" | "connecting" | "offline" | "paused";
   note: string;
   latency: number;
@@ -170,10 +168,18 @@ const labels = {
   offline: "等待连接",
   paused: "已暂停",
 };
-const connectionLabel = (p: Peer) =>
-  p.status === "online" && (p.transport ? p.transport === "relay" : p.relayed)
-    ? "已中继"
-    : labels[p.status];
+function connectionLabel(p: Peer) {
+  if (p.status !== "online") return labels[p.status];
+  switch (p.transport) {
+    case "idle": return "等待访问";
+    case "joining": return "正在建立服务通道";
+    case "unknown": return "路径待确认";
+    case "mixed": return "直连和中继";
+    case "relay": return "已中继";
+    case "direct": return "已直连";
+    default: return "路径待确认";
+  }
+}
 const size = (n: number) =>
   n < 1024
     ? n + " B"
@@ -1456,6 +1462,8 @@ function NetworkPanel({ access, run }: { access: State["access"]; run: Call }) {
 export default function App() {
   const [data, setData] = useState<State>();
   const [page, setPage] = useState(0);
+  const [logFilter, setLogFilter] = useState(0);
+  const [logOrigin, setLogOrigin] = useState("");
   const drag = useRef("");
   const [over, setOver] = useState("");
   const [expanded, setExpanded] = useState<string[]>(() => {
@@ -1539,6 +1547,9 @@ export default function App() {
   const { self, peers, rules, logs } = data;
   const online = peers.filter((p) => p.status === "online");
   const shared = rules.filter((r) => r.enabled && r.available);
+  const visitors = online.filter(p => p.sharing?.recent || p.sharing?.open)
+    .sort((a, b) => (b.sharing?.upload ?? 0) - (a.sharing?.upload ?? 0));
+  const upload = visitors.reduce((sum, p) => sum + (p.sharing?.upload ?? 0), 0);
   const byPeer = new Map(
     peers.map((p) => [p.id, receivedGroups(p.services, data.access)]),
   );
@@ -1612,7 +1623,8 @@ export default function App() {
         (partial ? " · 部分接入 " + partial + " 项" : "")
       : "连接其他电脑，使用对方共享的服务",
     rules.length
-      ? "已开启 " + shared.length + " 项共享 · 只有你选择的设备可以访问"
+      ? "已开启 " + shared.length + " 项共享 · " +
+        new Set(shared.flatMap(r => r.peers)).size + " 台设备已授权"
       : "选择要开放的地址，以及允许访问的设备",
     "仅在本机保存最近 200 条记录，不记录通信内容。",
     "管理这台电脑的名称、远程访问和启动方式。",
@@ -1671,9 +1683,12 @@ export default function App() {
     matches(r.name, describe(r), granted(r)),
   );
   const modal = permissions || adding || edit !== undefined || rename || ask;
+  const filteredLogs = logs.filter(({ event }) =>
+    !logFilter || event.startsWith(logFilter === 1 ? "本机访问 · " : "对方访问 · "),
+  );
   const activity = (limit: number) => (
     <section className="card">
-      {logs.slice(0, limit).map((v, i) => (
+      {filteredLogs.slice(0, limit).map((v, i) => (
         <div className="log" key={i}>
           <Clock3 />
           <div>
@@ -1703,11 +1718,12 @@ export default function App() {
         </div>
         <nav>
           {pages.map((name, i) => {
+            if (i === 2) return null;
             const Icon = icons[i];
             return (
               <button
                 key={name}
-                aria-current={i === page ? "page" : undefined}
+                aria-current={i === (page === 2 ? (logOrigin ? 0 : 1) : page) ? "page" : undefined}
                 onClick={() => go(i)}
               >
                 <Icon />
@@ -1728,7 +1744,14 @@ export default function App() {
       <main ref={main}>
         <header>
           <div className="grow">
-            {detail ? (
+            {page === 2 ? (
+              <button className="text back" onClick={() => {
+                go(logOrigin ? 0 : 1);
+                if (logOrigin) showDetail(logOrigin);
+              }}>
+                <ArrowLeft />{logOrigin ? "返回设备详情" : "返回我的共享"}
+              </button>
+            ) : detail ? (
               <button className="text back" onClick={() => showDetail("")}>
                 <ArrowLeft />
                 返回我的设备
@@ -1747,6 +1770,15 @@ export default function App() {
             <button className="primary" onClick={addShare}>
               <Plus />
               添加共享
+            </button>
+          )}
+          {(page === 1 || detail) && (
+            <button className="historyLink" onClick={() => {
+              setLogOrigin(detail?.id ?? "");
+              setLogFilter(0);
+              go(2);
+            }}>
+              <History />访问记录
             </button>
           )}
           {page === 2 && !!logs.length && (
@@ -1941,7 +1973,7 @@ export default function App() {
                     )}
                     {p && (
                       <span className={"badge " + p.status}>
-                        {connectionLabel(p)}
+                        {p.status === "online" ? "在线" : labels[p.status]}
                         {p.status === "online" && p.latency > 0
                           ? " · " + p.latency + " ms"
                           : ""}
@@ -2072,12 +2104,7 @@ export default function App() {
                               ? p.control || "等待同步"
                               : "未连接"}
                           </dd>
-                          {p.status === "online" && p.transport === "relay" && (
-                            <>
-                              <dt>直连进度</dt>
-                              <dd>{p.engine || "等待协商"}</dd>
-                            </>
-                          )}
+
                           <dt>最近异常</dt>
                           <dd>{p.pathFailure || p.note || "暂无记录"}</dd>
                         </dl>
@@ -2085,8 +2112,7 @@ export default function App() {
                           <PathDiagnostics
                             local={p.localReport}
                             remote={p.remoteReport}
-                            supported={p.reports}
-                            relay={p.transport === "relay"}
+
                             summary={[
                               `LinkX ${version} / 对端 ${p.version || "未知版本"}`,
                               "服务访问 " +
@@ -2097,9 +2123,7 @@ export default function App() {
                               p.control && "授权同步 " + p.control,
                               "传输速率 " + speed(p),
                               "静态资源压缩 " + savings(p),
-                              p.transport === "relay" &&
-                                p.engine &&
-                                "直连进度 " + p.engine,
+
                               p.pathFailure && "最近异常 " + p.pathFailure,
                             ]
                               .filter(Boolean)
@@ -2137,6 +2161,24 @@ export default function App() {
         )}
         {page === 1 && (
           <>
+            {!!shared.length && (
+              <details className="usage card">
+                <summary>
+                  <span>{visitors.filter(p => p.sharing?.recent).length} 台正在访问</span>
+                  <span>上传 {size(upload)}/s</span>
+                  <span>查看用量</span>
+                </summary>
+                <small>按最近 10 秒有数据传输的设备计数，上传为近 5 秒平均值。</small>
+                {visitors.map(p => (
+                  <div className="row" key={p.id}>
+                    <b className="grow">{p.name}</b>
+                    <span>{p.sharing?.recent ? "正在访问" : "保持连接"}</span>
+                    <span>{p.sharing?.open ?? 0} 条连接</span>
+                    <span>{size(p.sharing?.upload ?? 0)}/s</span>
+                  </div>
+                ))}
+              </details>
+            )}
             {!!rules.length && (
               <div className="shareFilters">
                 {["全部", "共享中", "已停用", "草稿", "需检查"].map(
@@ -2294,10 +2336,15 @@ export default function App() {
             </div>
           </>
         )}
-        {page === 2 &&
-          (logs.length
-            ? activity(200)
-            : empty("暂无记录", "建立连接或访问服务后，活动会显示在这里。"))}
+        {page === 2 && <>
+          <div className="shareFilters" aria-label="访问方向">
+            {["全部", "我访问的", "访问我的"].map((title, i) =>
+              <button key={title} aria-pressed={i === logFilter}
+                onClick={() => setLogFilter(i)}>{title}</button>)}
+          </div>
+          {filteredLogs.length ? activity(200)
+            : empty("暂无记录", "建立连接或访问服务后，活动会显示在这里。")}
+        </>}
         {page === 3 && (
           <>
             <h2 className="groupTitle">本机信息</h2>

@@ -19,13 +19,13 @@ python3 scripts/prepare-desktop-site.py
 
 原生库需要 protoc、Rust 及平台编译工具。两个桌面包依次构建，共用 Vite 输出目录。每个平台在 target/easytier 下有单独的二进制产物和打包目录。组件在加载前检查 SHA-256 和 LinkX 专用 ABI。Mac 版执行 `LinkX.app/Contents/MacOS/linkx-desktop --verify-easytier` 可验证打包后是否能加载，成功时退出码为 0，不启动窗口或读取配对配置。
 
-本机验收可用以下命令。仅联络节点可达时不得建立业务流。三设备测试通过回环传输模拟直连链路，使用原生库处理实际数据。
+本机验收可用以下命令。仅控制连接可用时不得建立业务流。三设备测试通过回环传输模拟直连链路，使用原生库处理实际数据。
 
 ```sh
 export LINKX_TEST_ET_LIBRARY="$PWD/target/easytier/aarch64-apple-darwin/libeasytier_ffi.dylib"
 export LINKX_TEST_ET_SHA="$(shasum -a 256 "$LINKX_TEST_ET_LIBRARY" | cut -d' ' -f1)"
 (cd apps/direct && go test -race -count=1 -timeout 100s ./internal/easytier)
-(cd cloud && LINKX_INTEGRATION=1 go test -race -count=1 -timeout 200s -run '^TestRelayDesktopIntegration$' ./internal/signaling)
+(cd apps/direct && go test -race -tags linkx_et_test -count=1 -timeout 180s -run '^TestDemandDesktop$' -v .)
 ```
 
 Mac 目标为 Apple 芯片 macOS 13 及以上，采用临时签名。Windows 目标为 x64，安装包包含 Wintun、许可及 WebView2Loader。当前没有发行签名和公证。安装和使用步骤见 [README.txt](README.txt)。

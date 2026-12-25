@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
-	"io"
+
 	"linkx.local/direct/internal/netipc"
 	"net"
 	"net/netip"
@@ -14,62 +12,17 @@ import (
 	"time"
 )
 
-func TestDatagramFramesAndClose(t *testing.T) {
+func TestRejectUDPWithoutNativeSocket(t *testing.T) {
 	a, b := net.Pipe()
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-	defer cancel()
-	stop := context.AfterFunc(ctx, func() { a.Close(); b.Close() })
-	defer stop()
 	defer a.Close()
 	defer b.Close()
-	peer := new(link)
+	l := new(link)
 	done := make(chan error, 1)
-	go func() {
-		w, e := peer.packetHandshake(framed{b}, false)
-		if e != nil {
-			done <- e
-			return
-		}
-		defer w.Close()
-		buf := make([]byte, 65535)
-		for {
-			n, e := w.Read(buf)
-			if e != nil {
-				done <- e
-				return
-			}
-			if _, e = w.Write(buf[:n]); e != nil {
-				done <- e
-				return
-			}
-		}
-	}()
-	w, e := peer.packetHandshake(framed{a}, true)
-	if e != nil {
-		t.Fatal(e)
-	}
-	buf := make([]byte, 65535)
-	for _, size := range []int{0, 1, 16381, 16382, 16383, 16384, 32768, netipc.PacketMax} {
-		data := bytes.Repeat([]byte{byte(size + 7)}, size)
-		if _, e = w.Write(data); e != nil {
-			t.Fatal(size, e)
-		}
-		n, e := w.Read(buf)
-		if e != nil || !bytes.Equal(data, buf[:n]) {
-			t.Fatal(size, n, e)
-		}
-	}
-	if _, e = w.Write(buf); e != io.ErrShortBuffer {
-		t.Fatal("oversize")
-	}
-	w.Close()
-	select {
-	case <-done:
-	case <-ctx.Done():
-		t.Fatal("mapping not released")
+	go func() { _, e := l.packetHandshake(framed{a}, false); done <- e }()
+	if _, e := l.packetHandshake(framed{b}, true); e == nil || <-done == nil {
+		t.Fatal("no fallback to a byte stream")
 	}
 }
-
 func TestMixedProtocolsPermissions(t *testing.T) {
 	m := &manager{loopback: true, path: filepath.Join(t.TempDir(), "data"), links: map[string]*link{}}
 	for _, id := range []string{"a", "b"} {
@@ -97,19 +50,13 @@ func TestMixedProtocolsPermissions(t *testing.T) {
 	if m.apply(q) == nil {
 		t.Fatal("accepted stale revision")
 	}
-	l := m.newLink(false, "", "", "a")
+	l := m.newLink(false, "", "a")
 	defer l.stop()
 	l.online = true
-	l.scopes = true
-	l.domains = true
-	l.endpoints = true
+
 	m.links["a"] = l
 	m.syncAll()
-	if len(l.grants) != 3 {
-		t.Fatal("legacy peer", len(l.grants))
-	}
-	l.packets = true
-	m.syncAll()
+
 	if len(l.grants) != 5 {
 		t.Fatal("missing unique grant", len(l.grants))
 	}
@@ -143,7 +90,7 @@ func TestProtocolPrecedence(t *testing.T) {
 	a := netip.MustParseAddrPort("10.3.4.5:443")
 	m := &manager{links: map[string]*link{}}
 	for _, id := range []string{"tcp", "udp", "ping"} {
-		l := m.newLink(false, "", "", id)
+		l := m.newLink(false, "", id)
 		defer l.stop()
 		l.online = true
 		m.links[id] = l
@@ -176,7 +123,7 @@ func TestProtocolPrecedence(t *testing.T) {
 func TestWakeRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := &manager{links: map[string]*link{}}
-		l := m.newLink(false, "", "", "p")
+		l := m.newLink(false, "", "p")
 		m.links["p"] = l
 		l.online = true
 		defer l.stop()

@@ -1,9 +1,29 @@
 """Apply the LinkX build profile to an isolated EasyTier v2.7.2 checkout."""
+import hashlib
+import subprocess
 import pathlib
 import sys
 
 root = pathlib.Path(sys.argv[1])
 ffi = root / "easytier-contrib/easytier-ffi"
+
+# Guard the pinned Rust sources even in exported trees without a Git index.
+# Both pristine and completely configured trees are accepted. Never layer
+# the new profile over an old fork or a partly applied set of changes.
+def source_digest(root):
+    digest = hashlib.sha256()
+    for tree in ("easytier-core/src", "easytier-contrib/easytier-ffi/src"):
+        for p in sorted((root / tree).rglob("*.rs")):
+            digest.update(p.relative_to(root).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(p.read_bytes()).digest())
+    return digest.hexdigest()
+
+pristine = "9ca5a74519d5ca8ea925353c7eeb542667277e3520d1b86d57906a5bc3057337"
+configured = "fde23298662729c6e973bb54ca0c2f83290c3d44d64ab42341964b9ffbb05f08"
+original_digest = source_digest(root)
+if original_digest not in (pristine, configured):
+    raise SystemExit("Unexpected EasyTier source. Use a clean v2.7.2 checkout.")
+
 def change(p, old, new):
     original = p.read_text()
     if new in original:
@@ -13,10 +33,10 @@ def change(p, old, new):
     p.write_text(original.replace(old, new))
 
 # The FFI needs its smoltcp stream API only. Do not build the native OS TUN,
-# system proxy, KCP, external portal, automatic port mapping or packet gateway.
+# system proxy, KCP, external portal or packet gateway. Keep upstream UDP port mapping.
 change(ffi / 'Cargo.toml',
        'easytier = { workspace = true, default-features = true, features = ["tracing-log"] }',
-       'easytier = { workspace = true, default-features = false, features = ["tracing-log","management","smoltcp","tcp-hole-punch","ring-crypto","aes-gcm","cli"] }')
+       'easytier = { workspace = true, default-features = false, features = ["tracing-log","management","smoltcp","tcp-hole-punch","upnp","ring-crypto","aes-gcm","cli"] }')
 change(root / 'easytier-core/src/instance/config.rs', 'packet_proxy: host.proxy_enabled,',
        'packet_proxy: false, // LinkX grants are enforced by the Go service endpoint.')
 change(ffi / 'src/lib.rs', 'mod config_server;', '''mod config_server;
@@ -37,6 +57,13 @@ change(root/'easytier-core/Cargo.toml', 'crate-type = ["rlib", "cdylib"]', 'crat
 change(root/'easytier-core/src/gateway/dataplane/mod.rs',
        'TcpListenOptions::port_lease("0.0.0.0:0".parse().unwrap())',
        'TcpListenOptions::port_lease("127.0.0.1:0".parse().unwrap())')
+# The private coordinator connector dials a loopback listener. Binding
+# it to a physical source can fail before any LinkX request is sent. Leave
+# interface selection for other destinations and all P2P probes unchanged.
+change(root/'easytier-core/src/connectivity/manual/mod.rs',
+       'let bind_addrs = if data.options.bind_device',
+       """let bind_addrs = if !remote_addr.ip().is_loopback()
+                    && data.options.bind_device""")
 # Query the port actually bound by the private discovery instance. Never
 # forward a peer-provided destination or reserve and re-open a free port.
 change(ffi/'src/lib.rs', 'mod data_plane;', '''mod data_plane;
@@ -69,29 +96,10 @@ pub unsafe extern "C" fn linkx_peer_count(name: *const std::ffi::c_char) -> i32 
 }
 ''')
 
-# Match the pinned revision. Refuse a partial reapplication or mismatched checkout.
-import subprocess
-patch = pathlib.Path(__file__).with_name('startup.patch').resolve()
-if 'fn linkx_startup_v1(' not in (ffi/'src/lib.rs').read_text():
-    subprocess.run(['git', 'apply', '--check', str(patch)], cwd=root, check=True)
-    subprocess.run(['git', 'apply', str(patch)], cwd=root, check=True)
-else:
-    udp = root/'easytier-core/src/connectivity/hole_punch/udp/client.rs'
-    if 'fn linkx_preflight_ms(' not in udp.read_text():
-        delta = patch.with_name('startup-upgrade.patch')
-        subprocess.run(['git', 'apply', '--check', str(delta)], cwd=root, check=True)
-        subprocess.run(['git', 'apply', str(delta)], cwd=root, check=True)
-    subprocess.run(['git', 'apply', '--reverse', '--check', str(patch)], cwd=root, check=True)
-
-# Keep the separate UDP observation patch applicable to 0.22 source archives.
-stun = pathlib.Path(__file__).with_name('stun.patch').resolve()
-module = root/'easytier-core/src/connectivity/stun/client/linkx.rs'
-if module.exists():
-    if 'fn linkx_recheck(' not in module.read_text():
-        delta = stun.with_name('stun-upgrade.patch')
-        subprocess.run(['git', 'apply', '--check', str(delta)], cwd=root, check=True)
-        subprocess.run(['git', 'apply', str(delta)], cwd=root, check=True)
-    subprocess.run(['git', 'apply', '--reverse', '--check', str(stun)], cwd=root, check=True)
-else:
-    subprocess.run(['git', 'apply', '--check', str(stun)], cwd=root, check=True)
-    subprocess.run(['git', 'apply', str(stun)], cwd=root, check=True)
+# Diagnostics only record milestones. No changes to STUN, candidate
+# selection, task scheduling, notification, or transport retry policy.
+if original_digest == pristine:
+    patch = pathlib.Path(__file__).with_name("diagnostics.patch").resolve()
+    subprocess.run(["patch", "-f", "-p1", "-i", str(patch)], cwd=root, check=True)
+if source_digest(root) != configured:
+    raise SystemExit("Unexpected EasyTier source after applying LinkX profile")

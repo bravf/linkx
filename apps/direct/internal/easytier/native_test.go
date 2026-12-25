@@ -128,100 +128,6 @@ func TestNativeStream(t *testing.T) {
 
 // With no direct transport the rendezvous node must see both endpoints,
 // but never carry a service connection or present it as direct.
-func TestNativeRendezvousOnly(t *testing.T) {
-	testNativeRendezvous(t, false)
-}
-
-func TestNativeRendezvousRecovery(t *testing.T) {
-	if os.Getenv("LINKX_RECOVERY_TEST") != "1" {
-		t.Skip("long native watchdog test")
-	}
-	testNativeRendezvous(t, true)
-}
-
-func testNativeRendezvous(t *testing.T, recoverFirst bool) {
-	path := os.Getenv("LINKX_TEST_ET_LIBRARY")
-	if path == "" {
-		t.Skip("requires the LinkX native build")
-	}
-	if !load(path, os.Getenv("LINKX_TEST_ET_SHA")) {
-		t.Fatal("library failed verification")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
-	defer cancel()
-	token := func() string { var b [24]byte; rand.Read(b[:]); return base64.RawURLEncoding.EncodeToString(b[:]) }
-	name, key := token(), token()
-	ch := make(chan net.Conn, 1)
-	accept := func(ctx context.Context) (net.Conn, error) {
-		select {
-		case c := <-ch:
-			return c, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	connect := func(ctx context.Context) (net.Conn, error) {
-		a, b := net.Pipe()
-		select {
-		case ch <- a:
-			return b, nil
-		case <-ctx.Done():
-			a.Close()
-			b.Close()
-			return nil, ctx.Err()
-		}
-	}
-	e := &Engine{local: true}
-	a, err := e.Start(ctx, true, name, key, accept)
-	if err != nil {
-		t.Fatal("host", err)
-	}
-	if recoverFirst {
-		d := a.(Reporter).Diagnostics()
-		if d.Join != "bridge" || d.Coordinator != "waiting" {
-			a.Close()
-			t.Fatal("unexpected state before remote admission", d)
-		}
-		if _, err := a.Connect(ctx); err != ErrCoordination {
-			a.Close()
-			t.Fatal("stalled coordination not detected", err)
-		}
-		a.Close()
-		t.Log("watchdog detected missing remote, restarting with same session identity")
-		a, err = e.Start(ctx, true, name, key, accept)
-		if err != nil {
-			t.Fatal("rebuild", err)
-		}
-	}
-	defer a.Close()
-	b, err := e.Start(ctx, false, name, key, connect)
-	if err != nil {
-		t.Fatal("guest", err)
-	}
-	defer b.Close()
-	seed := a.(*assistedPair).seed.(*instance)
-	for seed.peerCount() != 2 {
-		if pause(ctx) != nil {
-			t.Fatal("coordinator did not see both endpoints", seed.peerCount())
-		}
-	}
-	if d := a.(Reporter).Diagnostics(); d.Join != "ready" || d.Coordinator != "both" {
-		t.Fatal("host readiness", d)
-	}
-	if d := b.(Reporter).Diagnostics(); d.Join != "ready" || d.Coordinator != "connected" {
-		t.Fatal("guest readiness", d)
-	}
-	t.Log("coordinator authenticated both endpoints")
-	time.Sleep(2 * time.Second)
-	cli := b.(*assistedPair).Pair.(*instance)
-	if _, err := cli.call(1, 0, nil); err == nil {
-		t.Fatal("coordinator forwarded a service stream without P2P")
-	}
-	if seed.peerCount() != 2 {
-		t.Fatal("coordinator connection dropped")
-	}
-}
-
 func TestNativeReport(t *testing.T) {
 	path := os.Getenv("LINKX_TEST_ET_LIBRARY")
 	if path == "" || os.Getenv("LINKX_PUBLIC_STUN") != "1" {
@@ -289,18 +195,18 @@ func TestNativeStartupClock(t *testing.T) {
 		if !startup.Valid() || startup.PathMS != 0 || startup.Origin != 0 {
 			t.Fatalf("coordinator mistaken for direct peer: %+v", startup)
 		}
-		if startup.CoordinatorMS > 0 {
+		if startup.CoordinatorMS == 0 && pair.(Reporter).Diagnostics().Coordinator == "waiting" {
 			t.Log(startup.Summary())
 			return
 		}
 		if pause(ctx) != nil {
-			t.Fatal("missing coordinator milestone")
+			t.Fatal("unexpected coordinator without gateway")
 		}
 	}
 }
 
-// Optional release benchmark. Keep each instance alive past the 3s STUN
-// deadline so subsequent trials exercise the process-local timing hint.
+// Optional public STUN check. Upstream samples NAT on its own task loop.
+// The deadline bounds this test only and never changes the engine's timers.
 func TestNativeUDPReadiness(t *testing.T) {
 	path := os.Getenv("LINKX_TEST_ET_LIBRARY")
 	if path == "" || os.Getenv("LINKX_PUBLIC_STUN") != "1" {
@@ -324,19 +230,60 @@ func TestNativeUDPReadiness(t *testing.T) {
 			}
 			defer pair.Close()
 			reporter := pair.(StartupReporter)
-			timer := time.NewTimer(4500 * time.Millisecond)
-			defer timer.Stop()
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
+			tick := time.NewTicker(250 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				s := reporter.Startup()
+				d := pair.(Reporter).Diagnostics()
+				if !s.Valid() || !d.Valid() || s.PathMS != 0 || s.Origin != 0 {
+					t.Fatalf("invalid isolated sample: %+v type=%q", s, d.UDP)
+				}
+				if s.NATMS != 0 && d.UDP != "" {
+					t.Logf("first observed UDP type %s at %d ms", d.UDP, s.NATMS)
+					return
+				}
+				select {
+				case <-tick.C:
+				case <-ctx.Done():
+					t.Fatalf("no UDP classification before deadline: %+v type=%q", s, d.UDP)
+				}
 			}
-			s := reporter.Startup()
-			d := pair.(Reporter).Diagnostics()
-			if !s.Valid() || !d.Valid() || s.NATMS == 0 || s.PathMS != 0 || d.UDP == "" {
-				t.Fatalf("incomplete UDP result: %+v type=%q", s, d.UDP)
-			}
-			t.Logf("first UDP observation %d ms, type after 4.5s %s", s.NATMS, d.UDP)
 		})
+	}
+}
+
+func TestNativeCoordinatorUsesLoopbackSource(t *testing.T) {
+	path := os.Getenv("LINKX_TEST_ET_LIBRARY")
+	if path == "" {
+		t.Skip("requires the LinkX native build")
+	}
+	if !load(path, os.Getenv("LINKX_TEST_ET_SHA")) {
+		t.Fatal("library failed verification")
+	}
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	token := func() string { var b [24]byte; rand.Read(b[:]); return base64.RawURLEncoding.EncodeToString(b[:]) }
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	engine := &Engine{local: true, seedPort: uint16(ln.Addr().(*net.TCPAddr).Port)}
+	guest, err := engine.start(ctx, false, token(), token())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guest.Close()
+	deadline, _ := ctx.Deadline()
+	if err := ln.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	c, err := ln.AcceptTCP()
+	if err != nil {
+		t.Fatal("native connector did not reach the loopback listener", err)
+	}
+	defer c.Close()
+	if !c.RemoteAddr().(*net.TCPAddr).IP.IsLoopback() {
+		t.Fatal("local coordination dial used a non-loopback source")
 	}
 }

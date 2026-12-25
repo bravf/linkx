@@ -3,6 +3,7 @@ package easytier
 import (
 	"encoding/json"
 	"errors"
+
 	"fmt"
 )
 
@@ -57,6 +58,7 @@ func ValidNAT(n string) bool {
 	return false
 }
 func (d Diagnostics) Valid() bool {
+
 	switch d.Join {
 	case "", "local", "bridge", "peer", "ready":
 	default:
@@ -114,4 +116,42 @@ func ConnectFailure(err error) string {
 		return "直连组件缓冲区不足"
 	}
 	return "直连通道不可用"
+}
+
+// Keep peer IDs inside this function. Both endpoints reuse the same fixed
+// virtual addresses inside each isolated, direction-specific network.
+func targetPath(raw []byte, host bool) string {
+	var snapshot struct {
+		Routes []struct {
+			Name string `json:"hostname"`
+			Peer uint32 `json:"peer_id"`
+			Next uint32 `json:"next_hop_peer_id"`
+			Cost int    `json:"cost"`
+		} `json:"routes"`
+	}
+	if json.Unmarshal(raw, &snapshot) != nil {
+		return ""
+	}
+	target := "linkx-1"
+	if host {
+		target = "linkx-2"
+	}
+	result := ""
+	for _, r := range snapshot.Routes {
+		if r.Name != target {
+			continue
+		}
+		if result != "" || r.Peer == 0 || r.Next == 0 {
+			return ""
+		}
+		switch {
+		case r.Next == r.Peer && r.Cost == 1:
+			result = "direct"
+		case r.Next != r.Peer && r.Cost > 1:
+			result = "relay"
+		default:
+			return ""
+		}
+	}
+	return result
 }

@@ -6,103 +6,16 @@ import (
 	"io"
 	"linkx.local/direct/internal/drain"
 	"net"
-	"strings"
+
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/pion/ice/v4"
-	"github.com/pion/webrtc/v4"
-	"linkx.local/direct/internal/easytier"
 )
 
 type channel interface {
 	io.ReadWriteCloser
 	SetReadDeadline(time.Time) error
 	SetWriteDeadline(time.Time) error
-}
-
-func newDirectPC(outside, loopback bool) (*webrtc.PeerConnection, error) {
-	return directPC(outside, loopback, false)
-}
-func directPC(outside, loopback, blockRemote bool) (*webrtc.PeerConnection, error) {
-	var se webrtc.SettingEngine
-	se.DetachDataChannels()
-	se.EnableDataChannelBlockWrite(true)
-	se.SetSCTPMaxMessageSize(16384)
-	se.SetSCTPMaxReceiveBufferSize(1 << 20)
-	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
-	se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
-	se.SetSTUNGatherTimeout(4 * time.Second)
-	se.SetICETimeouts(12*time.Second, pairingTime, 3*time.Second)
-	se.SetIncludeLoopbackCandidate(loopback)
-	allowed := func(ip net.IP) bool {
-		if loopback {
-			return ip.IsLoopback()
-		}
-		// Never use our own point-to-point adapter as an ICE candidate.
-		if v := ip.To4(); v != nil && v[0] == 198 && v[1] == 19 && v[3] == 1 {
-			return false
-		}
-		return ip.IsGlobalUnicast() && (outside || ip.IsPrivate())
-	}
-	se.SetIPFilter(allowed)
-	se.SetRemoteIPFilter(func(ip net.IP) bool { return !blockRemote && allowed(ip) })
-	cfg := webrtc.Configuration{}
-	if outside {
-		cfg.ICEServers = []webrtc.ICEServer{{URLs: []string{"stun:" + easytier.LinkXSTUN, "stun:" + easytier.CloudflareSTUN}}}
-	}
-	pc, e := webrtc.NewAPI(webrtc.WithSettingEngine(se)).NewPeerConnection(cfg)
-	if e != nil {
-		return nil, errors.New("无法初始化直连组件")
-	}
-	return pc, nil
-}
-func gatherDirect(ctx context.Context, pc *webrtc.PeerConnection, d webrtc.SessionDescription) (webrtc.SessionDescription, error) {
-	done := webrtc.GatheringCompletePromise(pc)
-	// The two STUN requests run concurrently. Once a public mapping arrives,
-	// allow time for another interface without waiting for a blocked server.
-	mapped := make(chan struct{}, 1)
-	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c != nil && c.Typ == webrtc.ICECandidateTypeSrflx {
-			select {
-			case mapped <- struct{}{}:
-			default:
-			}
-		}
-	})
-	if e := pc.SetLocalDescription(d); e != nil {
-		return d, e
-	}
-	select {
-	case <-done:
-	case <-mapped:
-		select {
-		case <-done:
-		case <-time.After(120 * time.Millisecond):
-		case <-ctx.Done():
-			return d, errors.New("已取消")
-		}
-	case <-time.After(1500 * time.Millisecond):
-		// Do not wait for an unreachable STUN server if host candidates exist.
-		if desc := pc.LocalDescription(); desc == nil || !strings.Contains(desc.SDP, "a=candidate:") {
-			select {
-			case <-done:
-			case <-mapped:
-			case <-time.After(4 * time.Second):
-				return d, errors.New("收集网络地址超时，请检查网络后重试")
-			case <-ctx.Done():
-				return d, ctx.Err()
-			}
-		}
-	case <-ctx.Done():
-		return d, errors.New("已取消")
-	}
-	desc := pc.LocalDescription()
-	if desc == nil || !strings.Contains(desc.SDP, "a=candidate:") {
-		return d, errors.New("没有可用的网络地址，请检查网卡和网络模式")
-	}
-	return *desc, nil
 }
 
 var framePool = sync.Pool{New: func() any { return new([16384]byte) }}

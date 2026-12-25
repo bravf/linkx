@@ -295,3 +295,14 @@ func (s *Store) execute(q Command) Response {
 	}
 	return Response{Number: num}
 }
+
+// Registered is read-only and never promotes a directory entry to a pairing.
+func (s *Store) Registered(number, id string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.db.Devices[number]
+	if !ok || a.Card.ID != id {
+		return "", false
+	}
+	return a.Card.Verify, true
+}

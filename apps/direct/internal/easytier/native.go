@@ -31,12 +31,12 @@ type instance struct {
 	id               string
 	host             bool
 	handle, listener C.U
-	laneListeners    [DataLanes]C.U
-	started          time.Time
-	mu               sync.Mutex
-	pending          map[C.U]chan int
-	done             chan struct{}
-	once             sync.Once
+
+	started time.Time
+	mu      sync.Mutex
+	pending map[C.U]chan int
+	done    chan struct{}
+	once    sync.Once
 }
 
 func remove(id string) {
@@ -244,47 +244,10 @@ func (s *instance) connect(ctx context.Context, check func() error) (net.Conn, e
 	return nil, ctx.Err()
 }
 
-// Each index has one worker for the lifetime of the pair. Keep its
-// listener across retries. Closing the instance frees all listeners.
-func (s *instance) ConnectLane(ctx context.Context, index int) (net.Conn, error) {
-	if index < 0 || index >= DataLanes {
-		return nil, ErrUnavailable
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	dst := uint16(port + 1 + index)
-	kind := 1
-	var listener C.U
-	if s.host {
-		kind = 3
-		listener = s.laneListeners[index]
-		if listener == 0 {
-			var err error
-			listener, err = s.submit(2, 0, nil, dst)
-			if err != nil {
-				return nil, err
-			}
-			s.laneListeners[index] = listener
-		}
-	}
-	r, err := s.submit(kind, listener, nil, dst)
-	if err != nil {
-		return nil, err
-	}
-	c := &stream{s: s, r: r, lanePort: dst}
-	if err := ctx.Err(); err != nil {
-		c.Close()
-		return nil, err
-	}
-	return c, nil
-}
-
 type stream struct {
-	lanePort uint16
-	s        *instance
-	r        C.U
-	once     sync.Once
+	s    *instance
+	r    C.U
+	once sync.Once
 }
 
 func (c *stream) Read(b []byte) (int, error) {
@@ -315,10 +278,7 @@ func (c *stream) Write(b []byte) (int, error) {
 func (c *stream) Close() error { c.once.Do(func() { C.lx_close(c.s.handle, c.r) }); return nil }
 func (c *stream) addr(host bool) net.Addr {
 	if host {
-		p := int(c.lanePort)
-		if p == 0 {
-			p = port
-		}
+		p := port
 		return &net.TCPAddr{IP: net.IPv4(10, 144, 0, 1), Port: p}
 	}
 	return &net.TCPAddr{IP: net.IPv4(10, 144, 0, 2)}
@@ -375,6 +335,7 @@ var natCache struct {
 	sync.Mutex
 	at     time.Time
 	values map[string]Diagnostics
+	paths  map[string]string
 }
 
 func nativeNAT(id string) Diagnostics {
@@ -383,11 +344,12 @@ func nativeNAT(id string) Diagnostics {
 	if time.Since(natCache.at) < 3*time.Second {
 		return natCache.values[id]
 	}
-	// At most 32 links with one endpoint and one coordinator each.
-	var infos [64]C.LXInfo
+	// Include independent inbound and outbound networks; skip seed snapshots.
+	var infos [256]C.LXInfo
 	n := int(C.lx_infos(&infos[0], C.size_t(len(infos))))
 	defer C.lx_release_infos(&infos[0], C.size_t(len(infos)))
 	values := make(map[string]Diagnostics)
+	paths := make(map[string]string)
 	if n > 0 && n <= len(infos) {
 		for _, it := range infos[:n] {
 			if it.key == nil || it.value == nil {
@@ -397,9 +359,12 @@ func nativeNAT(id string) Diagnostics {
 			if len(name) != 37 || name[35:] == "-3" {
 				continue
 			}
-			values[name] = parseNAT([]byte(C.GoString(it.value)))
+			raw := []byte(C.GoString(it.value))
+			values[name] = parseNAT(raw)
+			paths[name] = targetPath(raw, name[35:] == "-1")
 		}
 	}
+	natCache.paths = paths
 	natCache.at = time.Now()
 	natCache.values = values
 	return values[id]

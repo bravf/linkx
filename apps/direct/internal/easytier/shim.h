@@ -18,6 +18,7 @@ _Static_assert(sizeof(Addr)==20 && sizeof(Done)==16,"unsupported platform");
 #define API(X) \
  X(linkx_peer_count,const char*) \
  X(linkx_seed_port,const char*) \
+ X(linkx_upstream_policy_v2,void) \
  X(linkx_stream_only_v3,void) \
  X(run_network_instance,const char*) \
  X(delete_network_instance,const char**,size_t) \
@@ -68,7 +69,7 @@ static int lx_load(const char *path) {
     // Optional telemetry must never disable the transport.
     lx_collect=(__typeof__(lx_collect))SYM(collect_network_infos);
     lx_free_string=(__typeof__(lx_free_string))SYM(free_string);
-    return f_linkx_stream_only_v3()==3;
+    return f_linkx_stream_only_v3()==3 && f_linkx_upstream_policy_v2()==2;
 }
 static int lx_infos(LXInfo *out, size_t n) {
     return lx_collect && lx_free_string ? lx_collect(out,n) : -1;

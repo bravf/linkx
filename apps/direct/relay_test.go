@@ -11,19 +11,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pion/webrtc/v4"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 )
 
 func TestRelayPeerIdentity(t *testing.T) {
 	makeCert := func() (tls.Certificate, *x509.Certificate) {
-		d := webrtc.SessionDescription{SDP: "v=0\r\nm=application 1 UDP/DTLS/SCTP webrtc-datachannel\r\n"}
-		c, err := advertiseRelay(&d)
-		if err != nil {
-			t.Fatal(err)
+		_, key, _ := ed25519.GenerateKey(rand.Reader)
+		c, e := issuePeerCertificate(key, time.Now())
+		if e != nil {
+			t.Fatal(e)
 		}
-		cert := relayCert(d.SDP)
-		if cert == nil || !bytes.Equal(cert.Raw, c.Certificate[0]) || relayCert(d.SDP+d.SDP) != nil {
-			t.Fatal("bad relay attribute")
+		cert := parsePeerCertificate(base64.RawURLEncoding.EncodeToString(c.Certificate[0]))
+		if cert == nil {
+			t.Fatal("invalid certificate")
 		}
 		return c, cert
 	}

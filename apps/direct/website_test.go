@@ -70,9 +70,9 @@ func TestWebsiteAtomicRevocation(t *testing.T) {
 	m := &manager{path: filepath.Join(t.TempDir(), "config"), links: map[string]*link{}}
 	m.cfg.Peers = []trust{{device: device{ID: "peer"}}, {device: device{ID: "other"}}}
 	for _, peer := range []string{"peer", "other"} {
-		l := m.newLink(false, "", "", peer)
+		l := m.newLink(false, "", peer)
 		defer l.stop()
-		l.online, l.scopes, l.domains, l.endpoints = true, true, true, true
+		l.online = true
 		m.links[peer] = l
 	}
 	q := newSiteInput()
@@ -220,27 +220,31 @@ func TestWebsiteLivePeer(t *testing.T) {
 	a, b := &manager{path: filepath.Join(t.TempDir(), "a")}, &manager{path: filepath.Join(t.TempDir(), "b")}
 	a.cfg.Peers = []trust{{device: device{ID: "b", Name: "B"}}}
 	b.cfg.Peers = []trust{{device: device{ID: "a", Name: "A"}}}
-	ab, ba := a.newLink(false, "", "", "b"), b.newLink(true, "", "", "a")
+	ab, ba := a.newLink(false, "", "b"), b.newLink(true, "", "a")
 	defer ab.cancel()
 	defer ba.cancel()
 	a.links = map[string]*link{"b": ab}
 	b.links = map[string]*link{"a": ba}
 	for _, l := range []*link{ab, ba} {
-		l.online, l.endpoints, l.domains, l.scopes = true, true, true, true
+		l.online = true
 	}
 	x, y := net.Pipe()
 	var err error
-	ab.mux, err = yamux.Client(x, nil)
+	out := ab.newDemand(false, "test")
+	in := ba.newDemand(true, "test")
+	out.mux, err = yamux.Client(x, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ab.mux.Close()
-	ba.mux, err = yamux.Server(y, nil)
+	defer out.mux.Close()
+	in.mux, err = yamux.Server(y, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ba.mux.Close()
-	go ba.acceptServices(ba.mux)
+	defer in.mux.Close()
+	close(out.ready)
+	close(in.ready)
+	go in.accept()
 	q := newSiteInput()
 	q.Domain = "google.com"
 	q.Peers = []string{"a"}
@@ -298,7 +302,7 @@ func TestWebsiteRemoteAliases(t *testing.T) {
 	m := &manager{cfg: config{Peers: []trust{{device: device{ID: "B"}}}}, links: map[string]*link{}}
 	n := &network{m: m, ready: true, ctx: context.Background()}
 	m.network = n
-	l := m.newLink(false, "", "", "B")
+	l := m.newLink(false, "", "B")
 	defer l.cancel()
 	m.links["B"] = l
 	l.online = true
@@ -382,9 +386,9 @@ func TestWebsiteSOCKS5(t *testing.T) {
 
 func TestRuleMetadataOnWireOnly(t *testing.T) {
 	m := &manager{loopback: true}
-	l := m.newLink(false, "", "", "peer")
+	l := m.newLink(false, "", "peer")
 	defer l.stop()
-	l.online, l.endpoints, l.domains, l.scopes, l.packets = true, true, true, true, true
+	l.online = true
 	for range 5 {
 		q := newSiteInput()
 		q.ID, _ = randomID()

@@ -85,9 +85,27 @@ umask 077
 label=com.linkx.network
 exe=/Library/PrivilegedHelperTools/com.linkx.network
 plist=/Library/LaunchDaemons/com.linkx.network.plist
-stop_job() {
+# A successful bootout only schedules removal. Treat only launchctl's
+# "service not found" as absence, never a query or permission failure.
+job_loaded() {
  if /bin/launchctl print system/$label >/dev/null 2>&1; then
+   return 0
+ else
+   rc=$?
+   [ "$rc" -eq 113 ] || exit "$rc"
+   return 1
+ fi
+}
+stop_job() {
+ if job_loaded; then
    /bin/launchctl bootout system/$label
+   # Allow the 30 s ExitTimeOut plus a margin for launchd cleanup.
+   remaining=175
+   while job_loaded; do
+     [ "$remaining" -gt 0 ] || { echo LINKX_STOP_TIMEOUT >&2; exit 1; }
+     remaining=$((remaining - 1))
+     /bin/sleep 0.2
+   done
  fi
 }
 `
@@ -114,7 +132,16 @@ test "$(/usr/bin/shasum -a 256 "$tmp/helper" | /usr/bin/awk '{print $1}')" = "$2
 stop_job
 /bin/mv -f "$tmp/helper" "$exe"
 /bin/mv -f "$tmp/config" "$plist"
-/bin/launchctl bootstrap system "$plist"
+# A bootstrap can still race launchd bookkeeping. Retry only while
+# unregistered, in the same authorization, without another bootout.
+for delay in 0.1 0.2 0.4 0.8 1.6; do
+ if /bin/launchctl bootstrap system "$plist"; then
+   break
+ fi
+ /bin/sleep "$delay"
+ if job_loaded; then break; fi
+done
+job_loaded || { echo LINKX_START_FAILED >&2; exit 1; }
 `
 
 func configureComponent(install bool) error {
@@ -129,24 +156,38 @@ func configureComponent(install bool) error {
 		helper := filepath.Join(filepath.Dir(exe), "linkx-network")
 		b, err := os.ReadFile(helper)
 		if err != nil || identity() == "" || os.Getuid() <= 0 || fmt.Sprintf("%x", sha256.Sum256(b)) != componentSHA {
-			return netservice.ErrUnavailable
+			return componentIssue("网络组件校验失败，请重新安装官方安装包。")
 		}
 		args = append(args, "安装或更新 LinkX 网络组件。系统将管理此服务，仅在远程访问时配置临时网卡、路由和域名解析。", installScript, "linkx", helper, componentSHA, launchPlist(os.Getuid(), identity()))
 	}
-	if err := exec.Command("/usr/bin/osascript", args...).Run(); err != nil {
-		return errors.New("系统授权已取消或网络组件安装、卸载失败")
+	if out, err := exec.Command("/usr/bin/osascript", args...).CombinedOutput(); err != nil {
+		switch {
+		case bytes.Contains(out, []byte("LINKX_STOP_TIMEOUT")):
+			return componentIssue("旧网络组件尚未退出，请稍后在设置中重试。")
+		case bytes.Contains(out, []byte("LINKX_START_FAILED")):
+			return componentIssue("网络组件未能在 macOS 注册，请在设置中修复组件。")
+		case bytes.Contains(out, []byte("(-128)")):
+			return componentIssue("已取消网络组件授权。需要远程访问时，请在设置中重试。")
+		default:
+			return componentIssue("网络组件操作失败，请检查管理员授权后在设置中重试。")
+		}
+	}
+	if install {
+		// Also check manual repairs when no share is currently active.
+		c, err := waitForHelper(serviceSocket, 10*time.Second)
+		if err != nil {
+			return componentIssue("网络组件已注册，但未能正常启动，请在设置中重试。")
+		}
+		c.Close()
 	}
 	return nil
 }
 
-func launchHelper(_ string, args []string) error {
-	if status := componentStatus(); status == "missing" || status == "update" {
-		if err := configureComponent(true); err != nil {
-			return err
-		}
-	}
-	for range 50 {
-		c, err := net.DialTimeout("unix", serviceSocket, time.Second)
+// Never send session credentials until the kernel identifies the peer as root.
+func waitForHelper(path string, limit time.Duration) (net.Conn, error) {
+	deadline := time.Now().Add(limit)
+	for {
+		c, err := net.DialTimeout("unix", path, time.Second)
 		if err == nil {
 			raw, e := c.(*net.UnixConn).SyscallConn()
 			root := false
@@ -158,11 +199,40 @@ func launchHelper(_ string, args []string) error {
 			}
 			if e != nil || !root {
 				c.Close()
-				return netservice.ErrUnavailable
+				return nil, netservice.ErrUnavailable
 			}
-			return netservice.Request(c, args)
+			return c, nil
 		}
-		time.Sleep(200 * time.Millisecond)
+		if !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ECONNREFUSED) && !errors.Is(err, unix.EACCES) {
+			return nil, err
+		}
+		if time.Until(deadline) <= 0 {
+			return nil, err
+		}
+		time.Sleep(min(200*time.Millisecond, time.Until(deadline)))
 	}
-	return netservice.ErrUnavailable
+}
+
+func connectHelper(status string, dial func(time.Duration) (net.Conn, error), repair func() error) (net.Conn, error) {
+	if status == "ready" || status == "stopped" {
+		// Give KeepAlive a chance to recover before asking for authorization.
+		c, err := dial(2 * time.Second)
+		if err == nil || (!errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ECONNREFUSED)) {
+			return c, err
+		}
+	}
+	if err := repair(); err != nil {
+		return nil, err
+	}
+	return dial(2 * time.Second)
+}
+
+func launchHelper(_ string, args []string) error {
+	c, err := connectHelper(componentStatus(), func(limit time.Duration) (net.Conn, error) {
+		return waitForHelper(serviceSocket, limit)
+	}, func() error { return configureComponent(true) })
+	if err != nil {
+		return err
+	}
+	return netservice.Request(c, args)
 }

@@ -104,24 +104,21 @@ func TestFixedLocalTarget(t *testing.T) {
 		})
 	}
 }
-func TestLegacyPeerDoesNotReceiveEndpoints(t *testing.T) {
+func TestEndpointGrantSnapshot(t *testing.T) {
 	m := &manager{loopback: true}
-	l := m.newLink(false, "", "", "peer")
+	l := m.newLink(false, "", "peer")
 	defer l.stop()
 	l.online = true
-	l.scopes = true
+
 	id, _ := randomID()
 	m.cfg.Rules = []rule{{service: service{ID: id, Name: "svc", Endpoint: true, IP: "127.0.0.1", Port: 3000}, Peers: []string{"peer"}, Enabled: true}}
 	l.syncGrants(grantSnapshot{})
-	if len(l.grants) != 0 || len(l.queue) != 0 {
-		t.Fatal("sent endpoint to old client")
-	}
-	l.endpoints = true
-	l.syncGrants(grantSnapshot{})
+
 	if len(l.grants) != 1 || len(l.queue) != 1 {
 		t.Fatal("new client missing endpoint")
 	}
-	if e := l.receive(message{Kind: "services-part", Services: []service{m.cfg.Rules[0].service}}, false); e != nil || len(l.remote) != 0 {
+	snapshot := <-l.queue
+	if e := l.receive(message{Kind: "services-part", Services: snapshot.Services}, false); e != nil || len(l.remote) != 0 {
 		t.Fatal("premature publish")
 	}
 	if e := l.receive(message{Kind: "services"}, false); e != nil || len(l.remote) != 1 {
@@ -135,7 +132,7 @@ func TestLegacyPeerDoesNotReceiveEndpoints(t *testing.T) {
 func TestCheckTimeoutAndWithdrawal(t *testing.T) {
 	m := &manager{cfg: config{Peers: []trust{{device: device{ID: "peer"}}}}}
 	s := service{ID: "rule", IP: "127.0.0.1", Port: 443, Endpoint: true}
-	l := m.newLink(false, "", "", "peer")
+	l := m.newLink(false, "", "peer")
 	defer l.stop()
 	l.online = true
 	l.remote = []service{s}
@@ -175,25 +172,29 @@ func TestEntryToRealTCPService(t *testing.T) {
 	a, b := &manager{path: filepath.Join(t.TempDir(), "a")}, &manager{path: filepath.Join(t.TempDir(), "b")}
 	a.cfg.Peers = []trust{{device: device{ID: "b"}}}
 	b.cfg.Peers = []trust{{device: device{ID: "a"}}}
-	ab, ba := a.newLink(false, "", "", "b"), b.newLink(true, "", "", "a")
+	ab, ba := a.newLink(false, "", "b"), b.newLink(true, "", "a")
 	defer ab.cancel()
 	defer ba.cancel()
 	a.links = map[string]*link{"b": ab}
 	b.links = map[string]*link{"a": ba}
-	ab.online, ba.online, ab.endpoints, ba.endpoints = true, true, true, true
+	ab.online, ba.online = true, true
 	x, y := net.Pipe()
 	var err error
-	ab.mux, err = yamux.Client(x, nil)
+	out := ab.newDemand(false, "test")
+	in := ba.newDemand(true, "test")
+	out.mux, err = yamux.Client(x, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ab.mux.Close()
-	ba.mux, err = yamux.Server(y, nil)
+	defer out.mux.Close()
+	in.mux, err = yamux.Server(y, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ba.mux.Close()
-	go ba.acceptServices(ba.mux)
+	defer in.mux.Close()
+	close(out.ready)
+	close(in.ready)
+	go in.accept()
 	a.network = &network{ctx: ab.ctx, m: a, ready: true}
 	defer func() { a.mu.Lock(); defer a.mu.Unlock(); a.network.closeEntries() }()
 	v := b.dispatch(input{Action: "save", Kind: "endpoint", Name: "local web", IP: "127.0.0.1", Port: srv.Listener.Addr().(*net.TCPAddr).Port, Peers: []string{"a"}})

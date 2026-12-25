@@ -15,7 +15,7 @@ import (
 	"unicode"
 )
 
-const maxPeers = 32
+const maxPeers = 100
 const maxRules = 48
 
 type device struct {
@@ -31,6 +31,7 @@ type trust struct {
 	Host   bool
 }
 type service struct {
+	Generation uint64 `json:"generation,omitempty"`
 	// Presentation metadata on the wire only. ID remains the individual grant.
 	Group    string `json:"group,omitempty"`
 	Site     bool   `json:"site,omitempty"`
@@ -100,19 +101,21 @@ type resource struct {
 	Route string `json:"route"`
 }
 type peerView struct {
+	Sharing usageView `json:"sharing"`
+
 	UploadRate   int64       `json:"uploadRate"`
 	DownloadRate int64       `json:"downloadRate"`
 	Saved        int64       `json:"saved"`
 	Assets       bool        `json:"assets"`
 	LocalReport  *pathReport `json:"localReport,omitempty"`
 	RemoteReport *pathReport `json:"remoteReport,omitempty"`
-	Reports      bool        `json:"reports,omitempty"`
-	Version      string      `json:"version,omitempty"`
-	Engine       string      `json:"engine,omitempty"`
-	PathFailure  string      `json:"pathFailure,omitempty"`
-	Control      string      `json:"control,omitempty"`
-	Transport    string      `json:"transport,omitempty"`
-	Relayed      bool        `json:"relayed"`
+
+	Version string `json:"version,omitempty"`
+
+	PathFailure string `json:"pathFailure,omitempty"`
+	Control     string `json:"control,omitempty"`
+	Transport   string `json:"transport,omitempty"`
+
 	device
 	Status   string     `json:"status"`
 	Note     string     `json:"note"`
@@ -140,31 +143,34 @@ type overview struct {
 	Error          string        `json:"error,omitempty"`
 }
 type manager struct {
-	engine         easytier.Factory
-	managing       bool
-	componentError string
-	launch         func(string, []string) error // Only desktop sessions can request system access.
-	blockRemoteICE bool                         // Only set by the in-process network test.
-	network        *network
-	netNote        string
-	mu             sync.Mutex
-	path           string
-	cfg            config
-	links          map[string]*link
-	mail           mailbox
-	logs           []record
-	eventWriter    *eventJournal
-	revision       uint64
-	stopped        bool
-	loopback       bool
-	loopbackUDP    target // in-memory integration fixture, never loaded from configuration
-	lock           *os.File
+	api                  string
+	bus                  *deviceBus
+	joinSlots, hostSlots chan struct{}
+	engine               easytier.Factory
+	managing             bool
+	componentError       string
+	launch               func(string, []string) error // Only desktop sessions can request system access.
+
+	network     *network
+	netNote     string
+	mu          sync.Mutex
+	path        string
+	cfg         config
+	links       map[string]*link
+	mail        mailbox
+	logs        []record
+	eventWriter *eventJournal
+	revision    uint64
+	stopped     bool
+	loopback    bool
+	loopbackUDP target // in-memory integration fixture, never loaded from configuration
+	lock        *os.File
 }
 
 func loadManager(path string, loopback bool) (*manager, error) {
-	return loadManagerWithICE(path, loopback, false, nil)
+	return loadManagerWithEngine(path, loopback, nil)
 }
-func loadManagerWithICE(path string, loopback, blockRemoteICE bool, engine easytier.Factory) (*manager, error) {
+func loadManagerWithEngine(path string, loopback bool, engine easytier.Factory) (*manager, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
@@ -172,7 +178,7 @@ func loadManagerWithICE(path string, loopback, blockRemoteICE bool, engine easyt
 	if err != nil {
 		return nil, errors.New("LinkX 已在运行或无法锁定配置，请从托盘打开已有窗口")
 	}
-	m := &manager{engine: engine, blockRemoteICE: blockRemoteICE, path: path, links: map[string]*link{}, loopback: loopback, lock: f}
+	m := &manager{api: discoveryAPI, joinSlots: make(chan struct{}, 4), hostSlots: make(chan struct{}, 8), engine: engine, path: path, links: map[string]*link{}, loopback: loopback, lock: f}
 	if !loopback {
 		m.engine = easytier.Bundled()
 	}
@@ -350,31 +356,23 @@ func (m *manager) view() overview {
 		pv := peerView{device: p.device, Status: "paused", Services: []resource{}}
 		if l := m.links[p.ID]; l != nil {
 			pv.Status, pv.Note = l.status, l.note
-			pv.Version, pv.Engine, pv.PathFailure = l.peerVersion, l.engineState, l.pathFailure
-			pv.Relayed = l.relayed
+			pv.Version, pv.PathFailure = l.peerVersion, l.pathFailure
+
 			if l.online {
 				report := l.localReport()
-				pv.LocalReport, pv.RemoteReport, pv.Reports = &report, l.remoteReport, l.shareDiagnostic
+				pv.LocalReport, pv.RemoteReport = &report, l.remoteReport
 				pv.Sent, pv.Received = l.tx.Load(), l.rx.Load()
+				pv.Sharing = l.usage.snapshot(time.Now())
 				pv.UploadRate, pv.DownloadRate = l.rates.sample(time.Now(), pv.Sent, pv.Received)
-				pv.Saved, pv.Assets = l.saved.Load(), l.assets
-				pv.Latency = l.latency
-				pv.Transport = "webrtc"
-				pv.Control = "直连"
-				if l.mux != nil {
-					pv.Transport = "relay"
-					pv.Control = "加密中继"
-				}
-				if d := l.preferred.Load(); d != nil && !d.mux.IsClosed() && (!d.suspect.Load() || l.directControl || d.pool != nil && d.pool.count() > 0) {
-					pv.Engine = "已直连"
-					if l.directControl {
-						pv.Control = "直连 · 已接管"
-					} else if d.control != nil {
-						pv.Control = "加密中继 · 直连备用通道就绪"
-					}
-					pv.Relayed = false
-					pv.Transport = "easytier"
-					pv.Latency = d.latency.Load()
+				pv.Saved, pv.Assets = l.saved.Load(), true
+
+				{
+
+					pv.Transport, pv.Latency = l.demandStatus()
+
+					pv.Control = "加密同步 · 按需组网"
+
+					report.Stage = pv.Transport
 				}
 				for _, s := range l.remote {
 					r := resource{service: s}
@@ -457,6 +455,9 @@ func (m *manager) apply(q input) error {
 		return nil
 	case "shutdown":
 		m.stopped = true
+		if m.bus != nil {
+			m.bus.cancel()
+		}
 		m.stopNetwork("")
 		for _, l := range m.links {
 			l.stop()
@@ -481,6 +482,10 @@ func (m *manager) apply(q input) error {
 			m.managing = false
 			if err != nil {
 				m.componentError = "系统授权已取消或操作失败，请检查安装包与管理员权限。"
+				var issue componentIssue
+				if errors.As(err, &issue) {
+					m.componentError = issue.Error()
+				}
 				return
 			}
 			m.netNote = ""
@@ -488,12 +493,16 @@ func (m *manager) apply(q input) error {
 		}()
 		return nil
 	case "network":
+		m.componentError = ""
 		m.cfg.RemoteOff = !q.Enabled
 		if err := m.save(); err != nil {
 			m.cfg = old
 			return errors.New("未能保存远程访问设置")
 		}
 		if !q.Enabled {
+			for _, l := range m.links {
+				l.outbound.retire(true)
+			}
 			m.stopNetwork("")
 			return nil
 		}

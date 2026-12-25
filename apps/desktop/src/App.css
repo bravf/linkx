@@ -1136,3 +1136,13 @@ dialog:has(.shareEditor){width:min(526px,92vw)}
 .permissionList label{border-top:1px solid var(--line);padding:10px 4px}
 .permissionList small{margin:0}
 @media(max-width:820px){.compactShare .tile{display:none}.compactShare .row{gap:7px}.shareActions{padding-left:0}.sharePeers{width:17%}}
+
+.usage.card { margin: 0 0 18px; padding: 0 18px; font-size: 13px; }
+.usage summary, .usage .row { display: flex; align-items: center; gap: 18px; padding: 14px 0; font-variant-numeric: tabular-nums; }
+.usage summary { cursor: pointer; font-weight: 550; }
+.usage summary::-webkit-details-marker { display: none; }
+.usage summary span:last-child { margin-left: auto; color: var(--blue); }
+.usage[open] summary span:last-child { color: var(--muted); }
+.usage small { margin: 0 0 12px; }
+.usage .row { border-top: 1px solid var(--line); }
+.usage .row span:last-child { min-width: 84px; text-align: right; }

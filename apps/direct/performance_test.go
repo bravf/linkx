@@ -52,7 +52,13 @@ func TestPathByteAttribution(t *testing.T) {
 	p := new(performance)
 	for _, relay := range []bool{true, false} {
 		a, b := net.Pipe()
-		c := p.wrap(framed{&pathConn{Conn: a, relayed: relay}}, time.Now())
+		network := &demandNetwork{l: &link{m: &manager{}}, refs: 1}
+		if relay {
+			network.path.Store("relay")
+		} else {
+			network.path.Store("direct")
+		}
+		c := p.wrap(framed{&demandConn{Conn: a, network: network}}, time.Now())
 		go func() {
 			defer b.Close()
 			f := framed{b}
@@ -74,31 +80,5 @@ func TestPathByteAttribution(t *testing.T) {
 	r := p.report()
 	if r.Direct != 5 || r.Relay != 5 || r.Compressed != 2 || r.First == 0 {
 		t.Fatal(r)
-	}
-}
-func TestAdaptiveLanesAndDrain(t *testing.T) {
-	l := (&manager{}).newLink(true, "", "", "")
-	defer l.cancel()
-	l.adaptive = true
-	now := time.Now()
-	if l.desiredLanes(now) != 2 {
-		t.Fatal("idle")
-	}
-	l.slots <- struct{}{}
-	l.slots <- struct{}{}
-	l.demand(now)
-	if l.desiredLanes(now) != 6 || l.desiredLanes(now.Add(laneIdle)) != 2 {
-		t.Fatal("incorrect lane demand")
-	}
-	pool := &lanePool{}
-	d := &directPath{mux: labMux(t, false)}
-	pool.paths[0] = d
-	d.opening = 1
-	if pool.drainLane(t.Context(), d) {
-		t.Fatal("retired while opening")
-	}
-	d.opening = 0
-	if !pool.drainLane(t.Context(), d) || pool.reserveExcept(nil) != nil {
-		t.Fatal("draining path selectable")
 	}
 }

@@ -17,7 +17,7 @@ func TestOriginalLocalRequiresFreePort(t *testing.T) {
 		dst := ln.Addr().(*net.TCPAddr).AddrPort()
 		s := service{ID: "svc", Name: "web", IP: dst.Addr().String(), Port: int(dst.Port()), Endpoint: true}
 		m := manager{cfg: config{Peers: []trust{{device: device{ID: "b"}}}}}
-		l := m.newLink(false, "", "", "b")
+		l := m.newLink(false, "", "b")
 		defer l.cancel()
 		m.links = map[string]*link{"b": l}
 		l.online = true
@@ -46,7 +46,7 @@ func TestOriginalLocalRequiresFreePort(t *testing.T) {
 }
 func TestOriginalOptInBoundToCurrentService(t *testing.T) {
 	m := manager{cfg: config{Peers: []trust{{device: device{ID: "p"}}}}}
-	l := m.newLink(false, "", "", "p")
+	l := m.newLink(false, "", "p")
 	defer l.stop()
 	m.links = map[string]*link{"p": l}
 	l.online = true

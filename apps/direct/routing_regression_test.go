@@ -16,7 +16,7 @@ func reviewSetup(t *testing.T) (*manager, *network) {
 	m.network = n
 	for _, id := range []string{"B", "C", "D"} {
 		m.cfg.Peers = append(m.cfg.Peers, trust{device: device{ID: id}})
-		l := m.newLink(false, "", "", id)
+		l := m.newLink(false, "", id)
 		t.Cleanup(l.cancel)
 		l.online = true
 		m.links[id] = l

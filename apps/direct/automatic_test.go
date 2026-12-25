@@ -33,7 +33,7 @@ func TestAccessPreferenceAndDemand(t *testing.T) {
 	defer m.mu.Unlock()
 	m.launch = func(_ string, _ []string) error { t.Error("unexpected elevation"); return nil }
 	m.cfg.Peers = []trust{{device: device{ID: "B", NoAccess: true}}}
-	l := m.newLink(false, "", "", "B")
+	l := m.newLink(false, "", "B")
 	m.links["B"] = l
 	l.online = true
 	l.remote = []service{{ID: "1", IP: "10.42.0.20", Port: 80}}
@@ -58,7 +58,7 @@ func TestAutoGrantLifecycle(t *testing.T) {
 	m := &manager{cfg: config{Peers: []trust{{device: device{ID: "B"}}}}, links: map[string]*link{}}
 	n := &network{m: m, ready: true, ctx: context.Background(), controlIPs: []netip.Addr{netip.MustParseAddr("203.0.113.2")}, controlUntil: time.Now().Add(time.Hour)}
 	m.network = n
-	l := m.newLink(false, "", "", "B")
+	l := m.newLink(false, "", "B")
 	defer l.cancel()
 	m.links["B"] = l
 	l.online = true

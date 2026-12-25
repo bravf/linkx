@@ -17,9 +17,9 @@ func (t *timing) mean() uint64 {
 }
 
 type performance struct {
-	direct, relay, compressed, failures, switches                                   atomic.Uint64
-	peerWait, gather                                                                timing
-	signaling, ice, relaySetup, engine, connect, verify, open, resolve, dial, first timing
+	direct, relay, compressed, failures, switches atomic.Uint64
+
+	signaling, engine, connect, verify, open, resolve, dial, first timing
 }
 type perfReport struct {
 	Direct     uint64 `json:"directBytes"`
@@ -27,25 +27,23 @@ type perfReport struct {
 	Compressed uint64 `json:"compressedFrames"`
 	Failures   uint64 `json:"failedOpens"`
 	Switches   uint64 `json:"switches"`
-	PeerWait   uint64 `json:"peerWaitMS,omitempty"`
-	Gather     uint64 `json:"gatherMS,omitempty"`
-	Signaling  uint64 `json:"signalMS"`
-	ICE        uint64 `json:"iceMS"`
-	RelaySetup uint64 `json:"relaySetupMS"`
-	Engine     uint64 `json:"engineMS"`
-	Connect    uint64 `json:"connectMS"`
-	Verify     uint64 `json:"verifyMS"`
-	Open       uint64 `json:"openMS"`
-	Resolve    uint64 `json:"resolveMS"`
-	Dial       uint64 `json:"dialMS"`
-	First      uint64 `json:"firstMS"`
-	OpenCount  uint64 `json:"openCount"`
+
+	Signaling uint64 `json:"signalMS"`
+
+	Engine    uint64 `json:"engineMS"`
+	Connect   uint64 `json:"connectMS"`
+	Verify    uint64 `json:"verifyMS"`
+	Open      uint64 `json:"openMS"`
+	Resolve   uint64 `json:"resolveMS"`
+	Dial      uint64 `json:"dialMS"`
+	First     uint64 `json:"firstMS"`
+	OpenCount uint64 `json:"openCount"`
 }
 
 func (p *performance) report() *perfReport {
 	return &perfReport{
 		Direct: p.direct.Load(), Relay: p.relay.Load(), Compressed: p.compressed.Load(), Failures: p.failures.Load(), Switches: p.switches.Load(),
-		PeerWait: p.peerWait.mean(), Gather: p.gather.mean(), Signaling: p.signaling.mean(), ICE: p.ice.mean(), RelaySetup: p.relaySetup.mean(), Engine: p.engine.mean(), Connect: p.connect.mean(), Verify: p.verify.mean(),
+		Signaling: p.signaling.mean(), Engine: p.engine.mean(), Connect: p.connect.mean(), Verify: p.verify.mean(),
 		Open: p.open.mean(), Resolve: p.resolve.mean(), Dial: p.dial.mean(), First: p.first.mean(), OpenCount: p.open.n.Load(),
 	}
 }

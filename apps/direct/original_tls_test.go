@@ -31,25 +31,28 @@ func TestOriginalNamePreservesTLS(t *testing.T) {
 	port := srv.Listener.Addr().(*net.TCPAddr).Port
 	a := &manager{path: filepath.Join(t.TempDir(), "a"), cfg: config{Peers: []trust{{device: device{ID: "b"}}}}}
 	b := &manager{path: filepath.Join(t.TempDir(), "b"), cfg: config{Peers: []trust{{device: device{ID: "a"}}}}}
-	ab, ba := a.newLink(false, "", "", "b"), b.newLink(true, "", "", "a")
+	ab, ba := a.newLink(false, "", "b"), b.newLink(true, "", "a")
 	defer ab.cancel()
 	defer ba.cancel()
 	a.links = map[string]*link{"b": ab}
 	b.links = map[string]*link{"a": ba}
-	ab.online, ba.online, ab.endpoints, ba.endpoints = true, true, true, true
+	ab.online, ba.online = true, true
 	x, y := net.Pipe()
 	var e error
-	ab.mux, e = yamux.Client(x, nil)
+	out, in := ab.newDemand(false, "test"), ba.newDemand(true, "test")
+	out.mux, e = yamux.Client(x, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer ab.mux.Close()
-	ba.mux, e = yamux.Server(y, nil)
+	defer out.mux.Close()
+	in.mux, e = yamux.Server(y, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer ba.mux.Close()
-	go ba.acceptServices(ba.mux)
+	defer in.mux.Close()
+	close(out.ready)
+	close(in.ready)
+	go in.accept()
 	v := b.dispatch(input{Action: "save", Name: "web", Kind: "endpoint", IP: "127.0.0.1", Domain: name, Port: port, Peers: []string{"a"}})
 	if v.Error != "" {
 		t.Fatal(v.Error)

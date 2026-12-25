@@ -19,7 +19,7 @@ import (
 )
 
 // Exercise complete pair creation, coordinator admission and a byte exchange.
-// Use a private network per iteration. Only the initial dial gate differs.
+// Use a private network per iteration. Compare direct candidates with forced relay.
 func TestPairReconnectDistribution(t *testing.T) {
 	count, _ := strconv.Atoi(os.Getenv("LINKX_PAIR_RUNS"))
 	if count < 1 {
@@ -71,7 +71,7 @@ func TestPairReconnectDistribution(t *testing.T) {
 		for _, n := range v {
 			sum += n
 		}
-		t.Logf("gate=%t successes=%d failed=%d mean=%d p50=%d p95=%d max=%d ms", i == 1, len(v), misses[i], sum/int64(len(v)), v[(len(v)-1)/2], v[(len(v)*95+99)/100-1], v[len(v)-1])
+		t.Logf("direct=%t successes=%d failed=%d mean=%d p50=%d p95=%d max=%d ms", i == 1, len(v), misses[i], sum/int64(len(v)), v[(len(v)-1)/2], v[(len(v)*95+99)/100-1], v[len(v)-1])
 	}
 }
 func runPair(f *LoopbackFactory, gate bool) error {
@@ -80,32 +80,19 @@ func runPair(f *LoopbackFactory, gate bool) error {
 	token := func() string { b := make([]byte, 24); rand.Read(b); return base64.RawURLEncoding.EncodeToString(b) }
 	name, secret := token(), token()
 	defer func() { f.mu.Lock(); delete(f.ports, name); f.mu.Unlock() }()
-	ch := make(chan net.Conn)
-	accept := func(ctx context.Context) (net.Conn, error) {
-		select {
-		case c := <-ch:
-			return c, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	addr, stop, err := FixtureSeed(ctx, name)
+	if err != nil {
+		return err
 	}
-	connect := func(ctx context.Context) (net.Conn, error) {
-		a, b := net.Pipe()
-		select {
-		case ch <- a:
-			return b, nil
-		case <-ctx.Done():
-			a.Close()
-			b.Close()
-			return nil, ctx.Err()
-		}
-	}
-	a, e := f.Start(ctx, true, name, secret, accept)
+	defer stop()
+	dialSeed := func(ctx context.Context) (net.Conn, error) { return (&net.Dialer{}).DialContext(ctx, "tcp4", addr) }
+	engine := &RoutedFixture{LoopbackFactory: f, Direct: gate}
+	a, e := engine.Start(ctx, true, name, secret, dialSeed)
 	if e != nil {
 		return e
 	}
 	defer a.Close()
-	b, e := f.Start(ctx, false, name, secret, connect)
+	b, e := engine.Start(ctx, false, name, secret, dialSeed)
 	if e != nil {
 		return e
 	}
@@ -120,11 +107,7 @@ func runPair(f *LoopbackFactory, gate bool) error {
 		}
 		done <- e
 	}()
-	dial := b
-	if !gate {
-		dial = b.(*assistedPair).Pair
-	}
-	c, e := dial.Connect(ctx)
+	c, e := b.Connect(ctx)
 	if e != nil {
 		return e
 	}

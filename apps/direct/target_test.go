@@ -1,13 +1,8 @@
 package main
 
 import (
-	"io"
-	"net/http"
 	"net/netip"
-	"strings"
-	"time"
 
-	"github.com/pion/webrtc/v4"
 	"testing"
 )
 
@@ -54,89 +49,5 @@ func TestSelectTargetRejectsNetworkAndBroadcastAddresses(t *testing.T) {
 		if _, e := selectTarget(host, 80, nets); e == nil {
 			t.Errorf("accepted reserved subnet address %s", host)
 		}
-	}
-}
-
-func TestSignalCannotDecodeCorruptOrExpiredPairingCode(t *testing.T) {
-	for _, code := range []string{"", "LX1.not-base64!", "wrong-prefix", "LX1." + strings.Repeat("A", maxSignal)} {
-		if _, err := decode(code, webrtc.SDPTypeOffer); err == nil {
-			t.Errorf("accepted malformed code %q", code)
-		}
-	}
-}
-
-func waitForPhase(t *testing.T, s *session, phase string) {
-	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		v := s.snapshot()
-		if v.Phase == phase {
-			return
-		}
-		if v.Phase == "ended" {
-			t.Fatalf("session ended before reaching %s: %s", phase, v.Note)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("session never reached %s, last state: %#v", phase, s.snapshot())
-}
-
-func TestPairingApprovalCreatesBoundedDirectTCPProxy(t *testing.T) {
-	host, err := newSession(true, target{}, false, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer host.stop("测试结束。")
-	if err = host.offer(); err != nil {
-		t.Fatal(err)
-	}
-	inv, err := decode(host.snapshot().Code, webrtc.SDPTypeOffer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	guest, err := newSession(false, target{}, inv.Remote, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer guest.stop("测试结束。")
-	if err = guest.answer(inv); err != nil {
-		t.Fatal(err)
-	}
-	if err = host.finish(guest.snapshot().Code); err != nil {
-		t.Fatal(err)
-	}
-	if err = guest.approve(guest.snapshot().Check); err == nil {
-		t.Fatal("visitor unexpectedly approved host access")
-	}
-	waitForPhase(t, host, "verify")
-	waitForPhase(t, guest, "verify")
-	if host.snapshot().Check != guest.snapshot().Check {
-		t.Fatal("peers calculated different safety checks")
-	}
-	if err = host.approve(host.snapshot().Check); err != nil {
-		t.Fatal(err)
-	}
-	waitForPhase(t, guest, "connected")
-	local := guest.snapshot().Local
-	if local == "" {
-		t.Fatal("guest has no local proxy")
-	}
-	client := &http.Client{Timeout: 4 * time.Second}
-	resp, err := client.Get("http://" + local + "/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(string(body), "两台设备已直连") {
-		t.Fatalf("unexpected proxied test page: status %d body %s", resp.StatusCode, body)
-	}
-	if err = host.approve(host.snapshot().Check); err == nil {
-		t.Fatal("duplicate approval unexpectedly succeeded")
-	}
-	host.stop("测试撤销。")
-	waitForPhase(t, guest, "ended")
-	if guest.snapshot().Local != "" {
-		t.Fatal("guest kept local proxy after revocation")
 	}
 }

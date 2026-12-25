@@ -36,7 +36,7 @@
     <section class="hero" id="home">
       <div class="wrap stage">
         <div class="pitch">
-          <a class="release" href="#downloads"><span>v0.27.1</span> 共享服务按规则合并显示 <i></i></a>
+          <a class="release" href="#downloads"><span>v0.31.0</span> 按需连接，独立授权 <i></i></a>
           <h1>远程访问内网<br><em>就像身在本地</em></h1>
           <p>两台电脑配对后，在浏览器或终端里<br>用原来的 IP 或域名访问对方共享的服务。</p>
           <div class="actions">
@@ -235,7 +235,7 @@
         <div class="steps">
           <article><b>01</b><h3>两台电脑配对</h3><p>在「添加设备」输入对方的 9 位设备 ID，可附上验证消息。对方在 30 天内核对 ID 并同意，双方无需同时在线。</p></article>
           <article><b>02</b><h3>选择共享范围</h3><p>在「我的共享」粘贴地址，每行一项。核对端口和协议，再勾选允许访问的设备。</p></article>
-          <article><b>03</b><h3>使用原地址访问</h3><p>按系统提示完成网络授权。「我的设备」显示已接入后，就能用原地址访问。以后新增的服务会自动接入。</p></article>
+          <article><b>03</b><h3>使用原地址访问</h3><p>按系统提示完成网络授权。在「我的设备」中确认服务显示「已接入」，即可使用原地址。以后新增的服务会自动接入。</p></article>
         </div>
         <a class="more" href="/guide.html">查看完整使用说明 <svg><use href="#arrow"/></svg></a>
       </div>
@@ -243,19 +243,19 @@
     <section class="band downloads" id="downloads">
       <div class="wrap">
         <h2>下载 LinkX 客户端</h2>
-        <p class="sub"><span>LINKX · 0.27.1</span>两端升级后，每条共享规则显示为一行。点击地址复制，展开查看各端口的接入状态。安装前请退出旧版，已有配对和授权保留。</p>
+        <p class="sub"><span>LINKX · 0.31.0</span>设备在线后，首次访问共享服务时自动建立连接。不同设备的访问相互隔离。两端均需升级到 0.31.0。旧版无法连接，升级前请先退出客户端，已有配对和授权保留。</p>
         <div class="packages">
           <article>
             <h3><svg><use href="#win"/></svg>Windows <small>x64</small></h3>
             <p>请使用默认安装目录。安装时需管理员授权，包含 LinkX Network 服务和 Wintun。</p>
             <a href="/downloads/LinkX-Windows-x64-Setup.exe" download class="btn primary"><svg><use href="#down"/></svg>下载 Windows 版</a>
-            <details><summary>查看 EXE 文件的 SHA-256</summary><code data-file="LinkX-Windows-x64-Setup.exe">467979d1cb12f7ef40b73d90a98565711e39d0ee244b00c7404cbf64c4d96ebb</code></details>
+            <details><summary>查看 EXE 文件的 SHA-256</summary><code data-file="LinkX-Windows-x64-Setup.exe">e6dc8993c6482fbc181aee1b40fe80b5a09022fb40d79df88158fd2aef5ecced</code></details>
           </article>
           <article>
             <h3><svg><use href="#mac"/></svg>macOS <small>Apple 芯片</small></h3>
             <p>macOS 13 及以上。拖到「应用程序」后打开。首次接入或更新网络组件需管理员授权。</p>
             <a href="/downloads/LinkX-macOS-arm64.dmg" download class="btn primary"><svg><use href="#down"/></svg>下载 macOS 版</a>
-            <details><summary>查看 DMG 文件的 SHA-256</summary><code data-file="LinkX-macOS-arm64.dmg">e476cdcf1e194be70a89bd858aaf6c076f3a837a506c64fdaa4ab87c70a8e616</code></details>
+            <details><summary>查看 DMG 文件的 SHA-256</summary><code data-file="LinkX-macOS-arm64.dmg">ff321bc7d26d9632a0e347f347cfbaa8b2476fd5eb95ce2331ffc37a721d7867</code></details>
           </article>
         </div>
         <p class="note">安装前请先<a href="/downloads/SHA256SUMS.txt">核对文件校验值</a>。Windows 版未经 Authenticode 签名，Mac 版仅有本机临时签名，未经 Apple Developer ID 签名或公证。系统可能拦截安装或提示未知发布者。</p>
@@ -265,7 +265,7 @@
       <div class="wrap">
         <h2>常见问题</h2>
         <details><summary>配对后，对方能访问我的整个局域网吗？</summary><p>不能。只需一个服务时请写明端口，例如 192.168.1.109:8088。新建私有 IPv4 主机或网段共享时默认开放全部 TCP 和 UDP 端口，网段还包括以后加入的设备。请先核对授权范围。</p></details>
-        <details><summary>连接会经过云服务器吗？</summary><p>双方先通过云端交换短期连接信息，使用 LinkX 和 Cloudflare 的 STUN 服务获取公网地址和端口，再尝试直连。直连不通时会尝试加密中继，中继服务器转发 TLS 1.3 密文，可见连接地址、时长和流量。两端升级后，LinkX 会通过现有加密通道交换组网信息，继续尝试直连。「我的设备」显示新连接使用的路径。已打开的连接保留原路径。两端使用 0.12.0 及以上版本且备用通道就绪时，中继中断后可通过直连继续同步授权。</p></details>
+        <details><summary>连接会经过云服务器吗？</summary><p>双方先通过云端交换短期连接信息，向 LinkX 和第三方 STUN 服务查询公网地址和端口。查询服务可看到出口 IP 和端口。LinkX 默认尝试通过 UPnP 或 NAT-PMP 向路由器申请临时 UDP 映射，仅用于设备间连接，不会直接映射共享服务端口。直连不通时会尝试加密中继，中继服务器转发 TLS 1.3 密文，可见连接地址、时长和流量。设备在线时通过云端加密同步授权。打开共享服务后，可在设备详情的「连接诊断」中查看实际路径。同步连接中断可能影响正在进行的访问。</p></details>
         <details><summary>不同网络的 IP 地址相同，访问的是哪一台？</summary><p>在「我的设备」拖动本地网络和已配对设备，按顺序匹配授权范围。默认本地第一，本机自身地址、网关等受保护地址仍保留。选定来源后连接失败不会改走其他设备。也可为单个服务开启独立入口，使用分配的本机端口访问指定设备。</p></details>
         <details><summary>能共享哪些地址和协议？</summary><p>支持 TCP 和 UDP 单播。可填 IP、域名和指定端口，也可共享私有 IPv4 主机或网段，包括系统路由可达且获准共享的 VPN 目标。IPv4 主机和网段可单独允许 Ping，默认关闭。网站代理、回环地址和独立入口仅支持 TCP。暂不支持广播发现和组播。</p></details>
         <details><summary>可以用域名访问 HTTPS 服务吗？</summary><p>可以。粘贴 https://example.com 默认只开放该主机的 TCP 443，输入 example.com 则默认包含子域名和 80、443 两个端口。共享覆盖整个端口，不限制路径。访问端使用临时域名映射，保留 HTTPS 证书校验。其他域名需要单独授权。</p></details>

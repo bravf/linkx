@@ -7,6 +7,7 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 	"io"
 	"linkx.local/cloud/directory"
+	"linkx.local/cloud/fabric"
 	"linkx.local/direct/internal/adapter"
 	"linkx.local/direct/internal/easytier"
 	"linkx.local/direct/internal/netipc"
@@ -19,48 +20,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+
+	"sync/atomic"
 	"testing"
 	"time"
 )
-
-func testDiscovery(t *testing.T) {
-	if os.Getenv("LINKX_TEST_DISCOVERY") == "1" {
-		return
-	}
-	var mu sync.Mutex
-	codes := map[string]discoveryResponse{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		path := r.URL.Path
-		switch r.Method {
-		case "DELETE":
-			delete(codes, path+"/offer")
-			delete(codes, path+"/answer")
-		case "GET":
-			if v, ok := codes[path]; ok {
-				json.NewEncoder(w).Encode(v)
-			} else {
-				w.WriteHeader(404)
-			}
-		default:
-			if r.Method == "POST" {
-				path += "/offer"
-			}
-			if _, ok := codes[path]; ok {
-				w.WriteHeader(409)
-				return
-			}
-			var v discoveryResponse
-			json.NewDecoder(r.Body).Decode(&v)
-			codes[path] = v
-		}
-	}))
-	old := discoveryAPI
-	discoveryAPI = srv.URL
-	t.Cleanup(func() { srv.Close(); discoveryAPI = old })
-}
 
 type testNIC struct{ tun.Device }
 
@@ -74,44 +38,53 @@ func (testNIC) SyncNames(req map[string]netip.Addr) (map[string]bool, error) {
 func (testNIC) SyncZones(v []string) []string { return v }
 func (testNIC) Add(netip.Prefix) error        { return nil }
 func (testNIC) Remove(netip.Prefix) error     { return nil }
-func TestThreeDevices(t *testing.T) {
-	testDiscovery(t)
-	exerciseThree(t, false)
-}
-
-func TestRelayFallback(t *testing.T) {
-	if addr := os.Getenv("LINKX_TEST_LOCAL"); strings.HasPrefix(addr, "http://127.0.0.1:") {
-		old := discoveryAPI
-		discoveryAPI = addr + "/api/v1"
-		t.Cleanup(func() { discoveryAPI = old })
-	} else if os.Getenv("LINKX_TEST_DISCOVERY") != "1" {
-		t.Skip("requires live or local LinkX signaling")
-	}
-	exerciseThree(t, true)
-}
-
-func exerciseThree(t *testing.T, relay bool) {
-	exerciseTransport(t, relay, nil)
-}
-func exerciseTransport(t *testing.T, relay bool, upgrade *delayedFactory) {
+func exerciseTransport(t *testing.T, relay bool, factory fabric.Factory, demand ...easytier.Factory) {
 	store, err := directory.New("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	mail := httptest.NewServer(store)
+	mux := http.NewServeMux()
+	mux.Handle("/devices", store)
+	hub := fabric.NewHub(store)
+	var resets atomic.Int32
+	var cut atomic.Bool
+	mux.HandleFunc("/control", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		resets.Add(1)
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(30 * time.Millisecond):
+					if cut.Load() {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+		hub.ServeHTTP(w, r.WithContext(ctx))
+	})
+	mux.Handle("/seed", fabric.NewGateway(store, factory))
+	mail := httptest.NewServer(mux)
+	old := discoveryAPI
+	discoveryAPI = mail.URL
+	t.Cleanup(func() { discoveryAPI = old })
 	t.Cleanup(mail.Close)
 	dir := t.TempDir()
 	working := map[*manager]*testnic.Net{}
 	newClient := func(name string) *manager {
 		var engine easytier.Factory
-		if upgrade != nil {
-			engine = upgrade
+		if len(demand) > 0 {
+			engine = demand[0]
 		}
-		m, e := loadManagerWithICE(filepath.Join(dir, name), true, relay, engine)
+		m, e := loadManagerWithEngine(filepath.Join(dir, name), true, engine)
 		if e != nil {
 			t.Fatal(e)
 		}
-		m.mail.url = mail.URL
+		m.mail.url = mail.URL + "/devices"
 		t.Cleanup(func() { m.dispatch(input{Action: "shutdown"}) })
 		clients := make(chan *testnic.Net, 1)
 		ln, e := net.Listen("tcp4", "127.0.0.1:0")
@@ -193,31 +166,8 @@ func exerciseTransport(t *testing.T, relay bool, upgrade *delayedFactory) {
 		do(a, input{Action: "syncdevices"})
 		for _, m := range []*manager{a, b} {
 			wait(m, func(v overview) bool {
-				return len(v.Peers) > 0 && v.Peers[len(v.Peers)-1].Status == "online" && v.Peers[len(v.Peers)-1].Relayed == relay
+				return len(v.Peers) > 0 && v.Peers[len(v.Peers)-1].Status == "online" && v.Peers[len(v.Peers)-1].Transport == "idle"
 			})
-		}
-		if relay && (os.Getenv("LINKX_TEST_LOCAL") != "" || os.Getenv("LINKX_TEST_REPAIR") == "1") {
-			for _, m := range []*manager{a, b} {
-				view := wait(m, func(v overview) bool { r := v.Peers[len(v.Peers)-1].LocalReport; return r != nil && r.RelayLanes == 2 })
-				t.Logf("two independent relay lanes, online after %dms", view.Peers[len(view.Peers)-1].LocalReport.OnlineMS)
-			}
-			a.mu.Lock()
-			pool := a.links[target.Self.ID].relayPool.Load()
-			a.mu.Unlock()
-			if pool == nil || !pool.repair {
-				t.Fatal("renewal unavailable")
-			}
-			pool.mu.Lock()
-			lost := pool.paths[1]
-			kept := pool.paths[0]
-			pool.mu.Unlock()
-			lost.mux.Close()
-			wait(a, func(overview) bool {
-				pool.mu.Lock()
-				defer pool.mu.Unlock()
-				return pool.paths[1] != nil && pool.paths[1] != lost && pool.paths[0] == kept
-			})
-			t.Log("relay lane restored with a fresh ticket; sibling unchanged")
 		}
 		t.Logf("pair verified, relay=%v", relay)
 	}
@@ -266,6 +216,23 @@ func exerciseTransport(t *testing.T, relay bool, upgrade *delayedFactory) {
 	read(b, "one")
 	read(c, "two")
 	read(a, "three")
+	if len(demand) > 0 {
+		expected := "relay"
+		if !relay {
+			expected = "direct"
+		}
+		wait(a, func(v overview) bool { return v.Peers[0].Transport == expected && v.Peers[1].Transport == expected })
+		a.mu.Lock()
+		left, right := a.links[vb.Self.ID], a.links[vc.Self.ID]
+		valid := left.inbound != nil && right.inbound != nil && left.outbound != nil && right.outbound == nil &&
+			left.inbound.name != right.inbound.name && left.inbound.name != left.outbound.name && left.inbound.key != right.inbound.key && left.inbound.key != left.outbound.key &&
+			left.inbound != left.outbound
+		a.mu.Unlock()
+		if !valid {
+			t.Fatal("invalid network isolation or prewarm")
+		}
+		t.Log("three independent directional networks, no prewarmed lanes, target paths", expected)
+	}
 	// Keep simultaneous streams open in both directions. The first request
 	// line must be acknowledged by the remote grant before we change access.
 	hold := func(m *manager, name string) net.Conn {
@@ -325,143 +292,17 @@ func exerciseTransport(t *testing.T, relay bool, upgrade *delayedFactory) {
 	wait(a, func(v overview) bool {
 		return len(v.Peers[1].Services) == 1 && v.Peers[1].Services[0].Route == "shadowed"
 	})
-	if upgrade != nil {
-		prior := hold(b, "one")
-		close(upgrade.ready)
-		for _, m := range []*manager{a, b, c} {
-			wait(m, func(v overview) bool {
-				for _, p := range v.Peers {
-					if p.Transport != "easytier" || p.Relayed {
-						return false
-					}
-				}
-				return len(v.Peers) > 0
-			})
-		}
-		finish(prior)
-		for _, client := range []*manager{a, b, c} {
-			wait(client, func(v overview) bool {
-				for _, p := range v.Peers {
-					if p.RemoteReport == nil || p.RemoteReport.Stage != "direct" || p.LocalReport == nil || p.LocalReport.Stage != "direct" || p.PathFailure != "" {
-						return false
-					}
-				}
-				return len(v.Peers) > 0
-			})
-		}
-		// Drive the adaptive pool with real overlapping connections.
-		warm := hold(b, "one")
-		burst := hold(b, "one")
-		// Require all six authenticated data sessions; do not let fallback
-		// to the primary or relay hide an unsuccessful upgrade.
-		ready := func() *lanePool {
-			b.mu.Lock()
-			defer b.mu.Unlock()
-			d := b.links[va.Self.ID].preferred.Load()
-			if d == nil {
-				return nil
-			}
-			return d.pool
-		}
-		wait(b, func(v overview) bool {
-			p := ready()
-			return p != nil && p.count() == easytier.DataLanes
-		})
-		pool := ready()
-		finish(warm)
-		finish(burst)
-		wait(b, func(overview) bool {
-			pool.mu.Lock()
-			defer pool.mu.Unlock()
-			for _, d := range pool.paths {
-				if d == nil || d.mux.NumStreams() > 0 {
-					return false
-				}
-			}
-			return true
-		})
-		var modules []net.Conn
-		for range easytier.DataLanes {
-			modules = append(modules, hold(b, "one"))
-		}
-		pool.mu.Lock()
-		var lanes []*directPath
-		for _, lane := range pool.paths {
-			if lane != nil && lane.mux.NumStreams() > 0 {
-				lanes = append(lanes, lane)
-			}
-		}
-		pool.mu.Unlock()
-		if len(lanes) != easytier.DataLanes {
-			t.Fatalf("concurrent streams used %d lanes", len(lanes))
-		}
-		for _, c := range modules {
-			finish(c)
-		}
-		active := hold(b, "one")
-		var idle *directPath
-		pool.mu.Lock()
-		for _, d := range pool.paths {
-			if d != nil && d.mux.NumStreams() == 0 {
-				idle = d
-				break
-			}
-		}
-		pool.mu.Unlock()
-		if idle == nil {
-			t.Fatal("no idle session")
-		}
-		idle.mux.Close()
-		finish(active)
-		wait(b, func(v overview) bool { return ready() == pool && pool.count() == easytier.DataLanes })
-		t.Log("six independent authenticated native sessions verified, unrelated stream survived lane repair")
-		if os.Getenv("LINKX_IDLE_REPAIR") == "1" {
-			time.Sleep(laneIdle)
-			wait(b, func(v overview) bool {
-				local := v.Peers[0].LocalReport
-				return local != nil && local.RelayLanes == 1 && ready() == pool && pool.count() == 2
-			})
-			first, second := hold(b, "one"), hold(b, "one")
-			wait(b, func(overview) bool { return ready() == pool && pool.count() == easytier.DataLanes })
-			finish(first)
-			finish(second)
-			t.Log("idle lanes 6 to 2, relay 2 to 1; demand restored all six")
-		}
-		t.Log("authenticated path reports exchanged and stale errors cleared")
-		t.Log("native direct paths verified while original relay stream survived")
-		// Terminate only A–B's EasyTier session. Keep both authenticated
-		// control channels and the other pair's current service flow alive.
-		independent := hold(c, "two")
-		a.mu.Lock()
-		direct := a.links[vb.Self.ID].preferred.Load()
-		a.mu.Unlock()
-		if direct == nil {
-			t.Fatal("A-B never switched to direct")
-		}
-		direct.mux.Close()
-		wait(a, func(v overview) bool { return v.Peers[0].Relayed && v.Peers[1].Transport == "easytier" })
-		wait(b, func(v overview) bool { return v.Peers[0].Relayed })
-		read(b, "one")
-		read(a, "three")
-		finish(independent)
-		wait(a, func(v overview) bool { return v.Peers[0].Transport == "easytier" })
-		wait(b, func(v overview) bool { return v.Peers[0].Transport == "easytier" })
-		t.Log("native A-B fallback, reverse service, A-C isolation and subsequent direct upgrade verified")
-		preserved := hold(b, "one")
-		a.mu.Lock()
-		relayMux := a.links[vb.Self.ID].mux
-		a.mu.Unlock()
-		relayMux.Close()
-		for _, m := range []*manager{a, b} {
-			wait(m, func(v overview) bool {
-				return v.Peers[0].Version == clientVersion && v.Peers[0].Control == "直连 · 已接管"
-			})
-		}
-		finish(preserved)
-		read(b, "one")
-		read(a, "three")
-		t.Log("relay outage: active stream survived, bidirectional direct control and services verified")
-	}
+	active := hold(b, "one")
+	beforeReset := resets.Load()
+	cut.Store(true)
+	time.Sleep(350 * time.Millisecond)
+	finish(active)
+	cut.Store(false)
+	wait(a, func(v overview) bool {
+		return resets.Load() >= beforeReset+3 && v.Peers[0].Status == "online" && v.Peers[1].Status == "online"
+	})
+	read(b, "one")
+	t.Log("business stream survived control outage; all three control sockets reconnected")
 	fromB, fromC, toB := hold(b, "one"), hold(c, "two"), hold(a, "three")
 	do(a, input{Action: "order", Peers: []string{vc.Self.ID, vb.Self.ID}})
 	closed(toB)
@@ -478,9 +319,23 @@ func exerciseTransport(t *testing.T, relay bool, upgrade *delayedFactory) {
 	do(a, input{Action: "receive", ID: vc.Self.ID, Enabled: true})
 	read(a, "three")
 	conn := hold(b, "one")
+	var unaffected net.Conn
+	var oldNetwork *demandNetwork
+	if len(demand) > 0 {
+		unaffected = hold(c, "two")
+		a.mu.Lock()
+		oldNetwork = a.links[vb.Self.ID].inbound
+		a.mu.Unlock()
+	}
 	do(a, input{Action: "toggle", ID: first, Enabled: false})
 	wait(b, func(v overview) bool { return len(v.Peers[0].Services) == 0 })
 	closed(conn)
+	if len(demand) > 0 {
+		finish(unaffected)
+		if oldNetwork.ctx.Err() == nil {
+			t.Fatal("old membership survived revoke")
+		}
+	}
 	wait(b, func(v overview) bool { return v.Access.Count == 0 })
 	read(c, "two")
 	read(a, "three")
@@ -493,19 +348,17 @@ func exerciseTransport(t *testing.T, relay bool, upgrade *delayedFactory) {
 	}
 	wait(a, func(v overview) bool { return v.Peers[0].Status == "online" && v.Peers[1].Status == "online" })
 	for _, p := range state(a).Peers {
-		if upgrade == nil && p.Relayed != relay {
-			t.Fatal("unexpected reconnect transport")
+		if len(demand) > 0 && p.Transport != "idle" {
+			t.Fatal("business path started before demand", p.Transport)
 		}
-	}
-	if upgrade != nil {
-		wait(a, func(v overview) bool { return v.Peers[0].Transport == "easytier" && v.Peers[1].Transport == "easytier" })
+
 	}
 	for _, p := range state(a).Peers {
 		if !p.Assets {
 			t.Fatal("static asset capability missing after reconnect")
 		}
 		if r := p.LocalReport; r != nil {
-			t.Logf("reconnect online=%dms direct=%dms relay=%v", r.OnlineMS, r.DirectMS, p.Relayed)
+			t.Logf("reconnect online=%dms direct=%dms relay=%v", r.OnlineMS, r.DirectMS, p.Transport == "relay")
 		}
 	}
 	read(b, "one")
@@ -565,7 +418,7 @@ func exerciseTransport(t *testing.T, relay bool, upgrade *delayedFactory) {
 		b.mu.Lock()
 		sent := b.links[va.Self.ID].nativeDatagrams.Load()
 		b.mu.Unlock()
-		if upgrade != nil && sent < 6 {
+		if len(demand) > 0 && sent < 6 {
 			t.Fatalf("native UDP not used, sent=%d", sent)
 		}
 		t.Logf("native UDP datagrams sent=%d", sent)
@@ -813,11 +666,10 @@ func exerciseTransport(t *testing.T, relay bool, upgrade *delayedFactory) {
 }
 func TestSignedSignalsAndIPC(t *testing.T) {
 	key, _ := randomID()
-	v := signal{ID: key, Expires: 1}
-	tag := auth(key, v, "")
-	v.Expires++
-	if tag == auth(key, v, "") || auth(key, v, "a") == auth(key, v, "b") {
-		t.Fatal("unbound signal")
+	l := &link{secret: key}
+	f := fabric.Frame{Epoch: key, Cert: "cert"}
+	if l.proof("a", "b", f) == l.proof("b", "a", f) {
+		t.Fatal("unbound identity")
 	}
 	m, e := loadManager(filepath.Join(t.TempDir(), "cfg"), true)
 	if e != nil {

@@ -1,0 +1,158 @@
+diff --git a/easytier-contrib/easytier-ffi/src/lib.rs b/easytier-contrib/easytier-ffi/src/lib.rs
+index dc43730..87a3e29 100644
+--- a/easytier-contrib/easytier-ffi/src/lib.rs
++++ b/easytier-contrib/easytier-ffi/src/lib.rs
+@@ -54,6 +54,22 @@ pub unsafe extern "C" fn linkx_seed_port(name: *const std::ffi::c_char) -> i32 {
+ mod error;
+ mod instance_api;
+ 
++#[unsafe(no_mangle)]
++pub extern "C" fn linkx_upstream_policy_v2() -> i32 { 2 }
++
++// Seven bounded, numeric milestones only. No endpoint or credentials.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn linkx_startup_v1(name: *const std::ffi::c_char, out: *mut u64, n: usize) -> i32 {
++    if name.is_null() || out.is_null() || n != 7 { return -1; }
++    let Ok(name) = unsafe { std::ffi::CStr::from_ptr(name) }.to_str() else { return -1; };
++    let Ok(Some(id)) = state::resolve_instance_id_by_name(name) else { return -1; };
++    let Some(node) = state::ffi_context().manager.instance(id) else { return -1; };
++    let values = node.peer_manager().p2p_demand_notify().linkx_snapshot();
++    unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, 7); }
++    0
++}
++
++
+ // Count actual connected peers without serializing node data or keys.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn linkx_peer_count(name: *const std::ffi::c_char) -> i32 {
+diff --git a/easytier-core/src/connectivity/hole_punch/tcp.rs b/easytier-core/src/connectivity/hole_punch/tcp.rs
+index 6a7eda9..cb5db5d 100644
+--- a/easytier-core/src/connectivity/hole_punch/tcp.rs
++++ b/easytier-core/src/connectivity/hole_punch/tcp.rs
+@@ -832,6 +832,7 @@ where
+         dst_peer_id: PeerId,
+     ) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+         let data = self.0.clone();
++        data.peer_source.p2p_demand_notify().linkx_mark(4);
+         tokio::spawn(async move { data.punch_as_initiator(dst_peer_id).await })
+     }
+ 
+diff --git a/easytier-core/src/connectivity/hole_punch/udp/connector.rs b/easytier-core/src/connectivity/hole_punch/udp/connector.rs
+index e539da5..9461c5b 100644
+--- a/easytier-core/src/connectivity/hole_punch/udp/connector.rs
++++ b/easytier-core/src/connectivity/hole_punch/udp/connector.rs
+@@ -287,6 +287,7 @@ where
+ 
+             let ret = {
+                 let _lock = self.sym_punch_lock.lock().await;
++                self.peer_source.p2p_demand_notify().linkx_mark(3);
+                 self.sym_to_cone_client
+                     .do_hole_punching(
+                         task_info.dst_peer_id,
+@@ -401,6 +402,9 @@ where
+         let my_nat_type: UdpNatType = NatType::try_from(my_nat_type)
+             .unwrap_or(NatType::Unknown)
+             .into();
++        if !my_nat_type.is_unknown() {
++            data.peer_source.p2p_demand_notify().linkx_mark(1);
++        }
+         if !my_nat_type.is_sym() {
+             data.sym_to_cone_client.clear_udp_array().await;
+         }
+@@ -439,6 +443,7 @@ where
+             .peer_source
+             .p2p_policy_flags()
+             .disable_sym_hole_punching;
++        data.peer_source.p2p_demand_notify().linkx_mark(2);
+         let punch_method = item
+             .my_nat_type
+             .get_punch_hole_method(item.dst_nat_type, disable_sym_hole_punching);
+diff --git a/easytier-core/src/foundation/task.rs b/easytier-core/src/foundation/task.rs
+index 22672b2..b5b7cb5 100644
+--- a/easytier-core/src/foundation/task.rs
++++ b/easytier-core/src/foundation/task.rs
+@@ -30,6 +30,9 @@ where
+ }
+ 
+ pub struct ExternalTaskSignal {
++    // LinkX: per-instance monotonic milestones, without network identifiers.
++    linkx_epoch: std::time::Instant,
++    linkx_times: [AtomicU64; 7],
+     version: AtomicU64,
+     notify: Notify,
+ }
+@@ -43,11 +46,32 @@ impl Default for ExternalTaskSignal {
+ impl ExternalTaskSignal {
+     pub fn new() -> Self {
+         Self {
++            linkx_epoch: std::time::Instant::now(),
++            linkx_times: Default::default(),
+             version: AtomicU64::new(0),
+             notify: Notify::new(),
+         }
+     }
+ 
++    pub(crate) fn linkx_ms(&self) -> u64 {
++        self.linkx_epoch.elapsed().as_millis().max(1) as u64
++    }
++
++    pub(crate) fn linkx_mark(&self, slot: usize) {
++        let _ = self.linkx_times[slot].compare_exchange(
++            0, self.linkx_ms(), Ordering::Relaxed, Ordering::Relaxed);
++    }
++
++    pub(crate) fn linkx_admit(&self, kind: u64) {
++        if self.linkx_times[6].compare_exchange(0, kind, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
++            self.linkx_mark(5);
++        }
++    }
++
++    pub fn linkx_snapshot(&self) -> [u64; 7] {
++        std::array::from_fn(|i| self.linkx_times[i].load(Ordering::Relaxed))
++    }
++
+     pub fn notify(&self) {
+         self.version.fetch_add(1, Ordering::Relaxed);
+         self.notify.notify_waiters();
+diff --git a/easytier-core/src/peers/peer_manager.rs b/easytier-core/src/peers/peer_manager.rs
+index 112b312..ca12569 100644
+--- a/easytier-core/src/peers/peer_manager.rs
++++ b/easytier-core/src/peers/peer_manager.rs
+@@ -2076,6 +2076,7 @@ impl PeerConnectionAdmission {
+                 peer,
+             )
+             .await?;
++            self.recent_traffic.linkx_admitted(origin);
+             self.recent_traffic.clear(peer_id);
+         } else {
+             self.foreign_network_client.add_new_peer_conn(peer).await?;
+@@ -2186,6 +2187,7 @@ impl PeerConnectionAdmission {
+             .await
+             {
+                 Ok(peer_id) => {
++                    self.recent_traffic.linkx_admitted(origin);
+                     self.recent_traffic.clear(peer_id);
+                     Ok(())
+                 }
+@@ -2243,6 +2245,21 @@ pub(crate) struct RecentTrafficTracker {
+ }
+ 
+ impl RecentTrafficTracker {
++    fn linkx_admitted(&self, origin: PeerConnectionOrigin) {
++        let signal = &self.p2p_demand_notify;
++        let kind = match origin {
++            PeerConnectionOrigin::Manual | PeerConnectionOrigin::OverlayRing => {
++                signal.linkx_mark(0);
++                return;
++            }
++            PeerConnectionOrigin::UdpHolePunch => 1,
++            PeerConnectionOrigin::TcpHolePunch => 2,
++            PeerConnectionOrigin::Direct | PeerConnectionOrigin::Listener => 3,
++            _ => return,
++        };
++        signal.linkx_admit(kind);
++    }
++
+     pub fn new(my_peer_id: PeerId) -> Self {
+         Self {
+             my_peer_id,

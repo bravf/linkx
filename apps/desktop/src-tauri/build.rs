@@ -6,6 +6,10 @@ fn main() {
         "cargo:rerun-if-changed={}",
         source.join("../../cloud/directory").display()
     );
+    println!(
+        "cargo:rerun-if-changed={}",
+        source.join("../../cloud/fabric").display()
+    );
     let dest = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
