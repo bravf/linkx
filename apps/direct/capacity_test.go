@@ -113,6 +113,10 @@ func TestColdFanIn(t *testing.T) {
 	}
 	t.Logf("synced %d independent identities in %v", online, time.Since(start))
 	if mode := os.Getenv("LINKX_LOAD"); mode != "" {
+		if mode == "idle" {
+			checkIdleReopen(t, host, visitors[0], ready)
+			return
+		}
 		if mode == "cycles" {
 			cycleOnline(t, host, visitors, ready)
 			return

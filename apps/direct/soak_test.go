@@ -278,3 +278,68 @@ func cycleOnline(t *testing.T, host *manager, visitors []*manager, ready func() 
 		}
 	}
 }
+
+// Wait for the real production idle budget. Ensure reclaiming a directional
+// network leaves the pairing online and a later visit creates a fresh lease.
+func checkIdleReopen(t *testing.T, host, visitor *manager, ready func() int) {
+	t.Helper()
+	inspect := func(m *manager, peer string, shared bool) (*link, *demandNetwork, string) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		l := m.links[peer]
+		if l == nil || !l.admitting(time.Now()) {
+			t.Fatal("control lost")
+		}
+		network, trace := l.outbound, l.localReport().Outbound
+		if shared {
+			network, trace = l.inbound, l.localReport().Inbound
+		}
+		if trace == nil {
+			return l, network, ""
+		}
+		return l, network, trace.Protocol
+	}
+	if _, _, err := loadRequest(visitor, false); err != nil {
+		t.Fatal("initial visit", err)
+	}
+	host.mu.Lock()
+	hID := host.cfg.Self.ID
+	host.mu.Unlock()
+	visitor.mu.Lock()
+	vID := visitor.cfg.Self.ID
+	visitor.mu.Unlock()
+	a, out, proto := inspect(visitor, hID, false)
+	b, in, other := inspect(host, vID, true)
+	if proto != "quic" || other != "quic" {
+		t.Fatal("missing QUIC", proto, other)
+	}
+	start := time.Now()
+	for {
+		time.Sleep(time.Second)
+		current, c, _ := inspect(visitor, hID, false)
+		remote, d, _ := inspect(host, vID, true)
+		if current != a || remote != b || ready() != 100 {
+			t.Fatal("control session changed")
+		}
+		if c == nil && d == nil {
+			break
+		}
+		if time.Since(start) > networkIdle+30*time.Second {
+			t.Fatal("network leaked")
+		}
+	}
+	if time.Since(start) < networkIdle-2*time.Second || out.ctx.Err() == nil || in.ctx.Err() == nil {
+		t.Fatal("premature or incomplete retirement")
+	}
+	t.Log("both sides released the idle network after", time.Since(start))
+	elapsed, _, err := loadRequest(visitor, true)
+	if err != nil {
+		t.Fatal("reopen", err)
+	}
+	current, next, proto := inspect(visitor, hID, false)
+	remote, accepted, other := inspect(host, vID, true)
+	if current != a || remote != b || proto != "quic" || other != "quic" || next == nil || accepted == nil || next.request == out.request || accepted.request != next.request {
+		t.Fatal("incorrect new generation")
+	}
+	t.Logf("new QUIC network on original control, bulk body checked, first byte %v", elapsed)
+}
