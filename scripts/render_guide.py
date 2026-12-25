@@ -24,7 +24,7 @@ def paragraphs(lines):
 
 def render_guide(release: Path, site: Path, version: str):
     text = (release / 'README.txt').read_text(encoding='utf-8-sig')
-    if not text.startswith(f'LinkX {version} · ') or '\ufffd' in text:
+    if not text.startswith((f'LinkX {version} · ', f'LinkX {version} 测试版 · ')) or '\ufffd' in text:
         raise ValueError('Unexpected README version or invalid characters')
     # Preserve the old URL for bookmarks and native text viewers.
     (site / 'downloads/README.txt').write_text(text, encoding='utf-8-sig')
