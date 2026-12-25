@@ -16,6 +16,13 @@ const machineRate = 128 << 20
 const deviceRate = 64 << 20
 
 func (l *link) reserve() bool {
+	if !l.tryReserve() {
+		l.perf.busy.Add(1)
+		return false
+	}
+	return true
+}
+func (l *link) tryReserve() bool {
 	if !l.opens.Allow() {
 		return false
 	}

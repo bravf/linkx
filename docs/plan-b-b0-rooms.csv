@@ -1,0 +1,7 @@
+build,order,networks,a_ha_tcp,a_ha_udp,b_hb_tcp,b_hb_udp,ab_tcp,ab_udp,ba_tcp,ba_udp,routes_private,b_ordered_echoes,b_reconnects
+upstream,ab,2,1,1,1,1,0,0,0,0,1,97,0
+upstream,ba,2,1,1,1,1,0,0,0,0,1,97,0
+upstream,both,2,1,1,1,1,0,0,0,0,1,97,0
+linkx,ab,2,1,1,1,1,0,0,0,0,1,97,0
+linkx,ba,2,1,1,1,1,0,0,0,0,1,97,0
+linkx,both,2,1,1,1,1,0,0,0,0,1,97,0

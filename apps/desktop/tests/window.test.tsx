@@ -1075,7 +1075,7 @@ it("keeps phase timing and actual path counters in the copyable diagnostics", as
       relayBytes: 512,
       openMS: 7,
       firstMS: 123,
-      failedOpens: 0,
+      failedOpens: 3, networks: 1, recovered: 2, probeMiss: 4, responseFailures: 3,
     },
   };
   const writeText = vi.fn().mockResolvedValue(undefined);
@@ -1093,6 +1093,9 @@ it("keeps phase timing and actual path counters in the copyable diagnostics", as
   expect(report).not.toContain("直连流量");
   expect(report).not.toContain("中继流量");
   expect(report).toContain("首字节 / 123 ms / —");
+  expect(report).toContain("原网络恢复成功次数 / 2 / —");
+  expect(report).toContain("心跳超时复核次数 / 4 / —");
+  expect(report).toContain("应答中断或超时 / 3 / —");
   expect(report).toContain("本端接入协调节点 / 56 ms / —");
   expect(report).toContain("底层路径接入 / 4.6 秒 / —");
   expect(report).toContain("首条接入路径 / UDP / —");

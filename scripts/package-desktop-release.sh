@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="0.32.0"
+VERSION="0.33.1"
 OUT="$ROOT/releases/linkx-v$VERSION"
 APP="${LINKX_MAC_TARGET_DIR:-$ROOT/target/easytier/desktop-aarch64-apple-darwin/aarch64-apple-darwin}/release/bundle/macos/LinkX.app"
-WIN="${LINKX_WINDOWS_TARGET_DIR:-$ROOT/target/easytier/desktop-x86_64-pc-windows-gnu/x86_64-pc-windows-gnu}/release/bundle/nsis/LinkX_0.32.0_x64-setup.exe"
+WIN="${LINKX_WINDOWS_TARGET_DIR:-$ROOT/target/easytier/desktop-x86_64-pc-windows-gnu/x86_64-pc-windows-gnu}/release/bundle/nsis/LinkX_0.33.1_x64-setup.exe"
 test -s "$WIN"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION"
 BIN="$ROOT/apps/desktop/src-tauri/binaries"

@@ -33,6 +33,10 @@ type demandNetwork struct {
 	active                  atomic.Int32
 	began                   time.Time
 	trace                   nativeTrace
+	stats                   easytier.Diagnostics
+	startup                 *easytier.Startup
+	established             bool
+	warm                    bool
 	l                       *link
 	host                    bool
 	ctx                     context.Context
@@ -74,6 +78,9 @@ func (n *demandNetwork) retire(notify bool) {
 }
 func (l *link) newDemand(host bool, request string) *demandNetwork {
 	ctx, cancel := context.WithCancel(l.ctx)
+	if !host {
+		l.warmTried = true
+	}
 	n := &demandNetwork{began: time.Now(), l: l, host: host, request: request, ctx: ctx, cancel: cancel, ready: make(chan struct{})}
 	*n.slot() = n
 	return n
@@ -167,10 +174,14 @@ func (n *demandNetwork) exchange(ctx context.Context) (net.Conn, error) {
 func (n *demandNetwork) run(granted *grant) {
 	l := n.l
 	m := l.m
+	reason := "等待建网名额超时"
 	defer func() {
 		m.mu.Lock()
 		if n.current() {
-			l.pathFailure = "服务通道已断开，下次访问将重新连接"
+			m.log(l.name(), "服务网络退出 · "+reason)
+			if !n.warm {
+				l.pathFailure = "服务通道已断开，下次访问将重新连接"
+			}
 			n.retire(true)
 		}
 		m.mu.Unlock()
@@ -192,6 +203,7 @@ func (n *demandNetwork) run(granted *grant) {
 	release := sync.OnceFunc(func() { <-slots })
 	defer release()
 	if n.host {
+		reason = "原共享授权已变化或同步未就绪"
 		m.mu.Lock()
 		if !n.current() || !l.admitting(time.Now()) || granted == nil || granted.ctx.Err() != nil || l.grants[granted.svc.ID] != granted {
 			m.mu.Unlock()
@@ -200,6 +212,7 @@ func (n *demandNetwork) run(granted *grant) {
 		l.send(message{Kind: "admit-v1", ID: n.request, Name: n.name, Key: n.key})
 		m.mu.Unlock()
 	}
+	reason = "启动独立网络失败"
 	ctx, cancel := context.WithTimeout(n.ctx, networkSetup)
 	defer cancel()
 	begin := time.Now()
@@ -213,17 +226,87 @@ func (n *demandNetwork) run(granted *grant) {
 	defer closePair()
 	stop := context.AfterFunc(n.ctx, closePair)
 	defer stop()
-	begin = time.Now()
+	n.packets, _ = pair.(easytier.PacketFactory)
+	l.perf.networks.Add(1)
+	// Own one native network across authenticated transport generations.
+	// Only initial admission holds a slot. Recovery is serial and bounded.
+	var recent []time.Time
+	for {
+		mux, raw, why := n.authenticate(ctx, pair)
+		cancel()
+		if mux == nil {
+			reason = why
+			return
+		}
+		release()
+		m.mu.Lock()
+		if !n.current() {
+			m.mu.Unlock()
+			raw.Close()
+			mux.Close()
+			return
+		}
+		n.mux = mux
+		n.idleSince = time.Now()
+		l.pathFailure = ""
+		if n.established {
+			l.perf.recovered.Add(1)
+			m.log(l.name(), "已在原网络恢复业务通道")
+		} else {
+			n.established = true
+			m.log(l.name(), "独立服务通道已就绪")
+		}
+		close(n.ready)
+		m.mu.Unlock()
+		if n.host {
+			go n.acceptOn(mux)
+		}
+		cause := n.monitor(pair, mux)
+		reason = cause.label()
+		m.mu.Lock()
+		n.mux = nil
+		n.ready = make(chan struct{})
+		n.parked = false
+		n.rtt.Store(0)
+		repair := n.current()
+		if repair {
+			l.lastDrop = string(cause)
+			l.drops++
+			now := time.Now()
+			recent = slices.DeleteFunc(recent, func(t time.Time) bool { return now.Sub(t) > time.Minute })
+			if len(recent) >= 3 {
+				repair = false
+				reason = "一分钟内多次断开 · " + reason
+			} else {
+				recent = append(recent, now)
+				m.log(l.name(), "在原网络恢复业务通道 · "+reason)
+			}
+		}
+		m.mu.Unlock()
+		// Unblock stalled TLS reads and writes before joining yamux.
+		raw.Close()
+		mux.Close()
+		if !repair {
+			return
+		}
+		ctx, cancel = context.WithTimeout(n.ctx, networkSetup)
+	}
+}
+
+func (n *demandNetwork) authenticate(ctx context.Context, pair easytier.Pair) (*yamux.Session, net.Conn, string) {
+	l := n.l
+	begin := time.Now()
 	raw, err := pair.Connect(ctx)
 	l.perf.connect.record(begin)
 	if err != nil {
-		return
+		return nil, nil, "原生流连接失败"
 	}
-	defer raw.Close()
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	defer stop()
 	begin = time.Now()
-	m.mu.Lock()
+	l.m.mu.Lock()
 	cfg := peerTLS(l.sessionKeys.local, l.sessionKeys.remote)
-	m.mu.Unlock()
+	l.m.mu.Unlock()
 	cfg.NextProtos = []string{"linkx-service-v5"}
 	var secure *tls.Conn
 	if n.host {
@@ -232,7 +315,8 @@ func (n *demandNetwork) run(granted *grant) {
 		secure = tls.Client(raw, cfg)
 	}
 	if secure.HandshakeContext(ctx) != nil || secure.ConnectionState().NegotiatedProtocol != "linkx-service-v5" {
-		return
+		raw.Close()
+		return nil, nil, "业务身份验证失败"
 	}
 	opts := yamux.DefaultConfig()
 	opts.LogOutput = io.Discard
@@ -240,7 +324,7 @@ func (n *demandNetwork) run(granted *grant) {
 	opts.AcceptBacklog = deviceFlows
 	opts.MaxStreamWindowSize = 1024 * 1024
 	opts.ConnectionWriteTimeout = 6 * time.Second
-	opts.StreamOpenTimeout = 8 * time.Second
+	opts.StreamOpenTimeout = 15 * time.Second
 	opts.StreamCloseTimeout = 10 * time.Second
 	var mux *yamux.Session
 	if n.host {
@@ -249,55 +333,74 @@ func (n *demandNetwork) run(granted *grant) {
 		mux, err = yamux.Client(secure, opts)
 	}
 	if err != nil {
-		return
+		raw.Close()
+		return nil, nil, "初始化业务通道失败"
 	}
-	defer mux.Close()
 	elapsed, err := mux.Ping()
-	if err != nil || ctx.Err() != nil {
-		return
+	if err != nil || !stop() || ctx.Err() != nil {
+		raw.Close()
+		mux.Close()
+		return nil, nil, "业务往返验证失败"
 	}
 	n.rtt.Store(max(1, elapsed.Milliseconds()))
 	l.perf.verify.record(begin)
-	cancel()
-	release()
-	m.mu.Lock()
-	if !n.current() {
-		m.mu.Unlock()
-		return
+	return mux, raw, ""
+}
+
+type dropReason string
+
+func (r dropReason) label() string {
+	switch r {
+	case "closed":
+		return "业务会话关闭"
+	case "timeout":
+		return "心跳超时后复核失败"
+	case "io":
+		return "心跳连接中断"
 	}
-	n.mux = mux
-	n.packets, _ = pair.(easytier.PacketFactory)
-	n.idleSince = time.Now()
-	l.pathFailure = ""
-	close(n.ready)
-	m.log(l.name(), "独立服务通道已就绪")
-	m.mu.Unlock()
-	if n.host {
-		go n.accept()
-	}
+	return "已停止"
+}
+func (n *demandNetwork) monitor(pair easytier.Pair, mux *yamux.Session) dropReason {
+	l := n.l
+	m := l.m
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for {
 		n.sample(pair)
 		select {
 		case <-n.ctx.Done():
-			return
+			return ""
 		case <-mux.CloseChan():
-			return
+			return "closed"
 		case now := <-tick.C:
 			m.mu.Lock()
 			if n.current() && n.maintainSeed(now, mux.NumStreams()) {
+				why := "空闲回收"
+				if now.Sub(n.idleSince) < networkIdle {
+					why = "引导容量紧张，释放空闲网络"
+				}
+				m.log(l.name(), why)
 				n.retire(true)
 			}
 			m.mu.Unlock()
 			if n.ctx.Err() != nil {
-				return
+				return ""
 			}
-			if elapsed, e := mux.Ping(); e == nil {
-				n.rtt.Store(max(1, elapsed.Milliseconds()))
-			} else {
-				return
+			elapsed, e := mux.Ping()
+			if errors.Is(e, yamux.ErrTimeout) || errors.Is(e, yamux.ErrConnectionWriteTimeout) {
+				l.perf.probeMiss.Add(1)
+				if n.ctx.Err() != nil {
+					return ""
+				}
+				elapsed, e = mux.Ping()
+				if e != nil {
+					return "timeout"
+				}
+				l.event("心跳延迟，复核成功，保留业务通道")
+			} else if e != nil {
+				return "io"
 			}
+			n.rtt.Store(max(1, elapsed.Milliseconds()))
 		}
 	}
 }
@@ -334,17 +437,20 @@ func (n *demandNetwork) sample(pair easytier.Pair) {
 		return
 	}
 	if startup.Valid() && startup != (easytier.Startup{}) {
-		l.diagnostic.Startup = &startup
+		n.startup = &startup
 	}
 	n.trace.Events = events
 	if d.Valid() {
 		n.trace.record(d, time.Since(n.began))
-		l.recordDiagnostic(d)
+		n.stats = d
 	}
 	if path == n.route() {
 		return
 	}
 	if path != "" {
+		if path == "direct" && n.trace.DirectMS == 0 {
+			n.trace.DirectMS = time.Since(n.began).Milliseconds()
+		}
 		if path == "direct" && l.directMS == 0 {
 			l.directMS = time.Since(l.started).Milliseconds()
 		}
@@ -381,10 +487,27 @@ func (n *demandNetwork) release() {
 	n.refs--
 	n.idleSince = time.Now()
 }
-func (n *demandNetwork) accept() {
+func (n *demandNetwork) accept() { n.acceptOn(n.mux) }
+func (n *demandNetwork) acceptOn(mux *yamux.Session) {
+	// Accept sends a window update before handing us the stream. A write
+	// timeout can leave the session responsive to Ping with no acceptor.
+	// Retire exactly this generation so monitor can recover on the same pair.
+	defer mux.Close()
 	for {
-		c, err := n.mux.Accept()
+		c, err := mux.Accept()
 		if err != nil {
+			if !mux.IsClosed() {
+				m := n.l.m
+				m.mu.Lock()
+				if n.current() && n.mux == mux {
+					reason := "接收新业务流失败"
+					if errors.Is(err, yamux.ErrConnectionWriteTimeout) {
+						reason = "接收新业务流时写入确认超时"
+					}
+					m.log(n.l.name(), reason+"，正在关闭本次业务会话")
+				}
+				m.mu.Unlock()
+			}
 			return
 		}
 		if !n.l.reserve() {
@@ -392,7 +515,7 @@ func (n *demandNetwork) accept() {
 			continue
 		}
 		n.l.m.mu.Lock()
-		if !n.current() {
+		if !n.current() || n.mux != mux {
 			n.l.m.mu.Unlock()
 			n.l.releaseFlow()
 			c.Close()
@@ -422,7 +545,7 @@ func (n *demandNetwork) accept() {
 				return
 			}
 			n.l.m.mu.Lock()
-			current := n.current()
+			current := n.current() && n.mux == mux
 			n.l.m.mu.Unlock()
 			if current {
 				n.l.serve(id, request, f)
@@ -441,14 +564,14 @@ func (l *link) openDemand(parent context.Context, id string, gen uint64) (net.Co
 	}
 	n := l.outbound
 	if n == nil {
-		request, err := randomID()
-		if err != nil {
+		var e error
+		n, e = l.requestNetwork(id, gen)
+		if e != nil {
 			m.mu.Unlock()
-			return nil, err
+			return nil, e
 		}
-		n = l.newDemand(false, request)
-		l.send(message{Kind: "wake-v1", ID: request, Key: id, Name: strconv.FormatUint(gen, 10)})
 	}
+	n.warm = false
 	n.refs++
 	m.mu.Unlock()
 	success := false
@@ -456,7 +579,7 @@ func (l *link) openDemand(parent context.Context, id string, gen uint64) (net.Co
 		if !success {
 			m.mu.Lock()
 			n.refs--
-			if n.refs == 0 && n.mux == nil && n.current() {
+			if n.refs == 0 && n.mux == nil && !n.established && n.current() {
 				if ctx.Err() == context.DeadlineExceeded {
 					l.pathFailure = "建立服务通道超时，请重试"
 				}
@@ -465,25 +588,59 @@ func (l *link) openDemand(parent context.Context, id string, gen uint64) (net.Co
 			m.mu.Unlock()
 		}
 	}()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-n.ctx.Done():
-		return nil, net.ErrClosed
-	case <-n.ready:
+	// No request bytes have been sent. Wait through a generation change,
+	// but never replay an application stream once it leaves this function.
+	for {
+		m.mu.Lock()
+		ready := n.ready
+		m.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-n.ctx.Done():
+			return nil, net.ErrClosed
+		case <-ready:
+		}
+		m.mu.Lock()
+		active := n.current() && l.canUse(id, gen)
+		mux := n.mux
+		m.mu.Unlock()
+		if !active {
+			return nil, net.ErrClosed
+		}
+		if mux == nil {
+			continue
+		}
+		c, err := openMux(ctx, mux)
+		m.mu.Lock()
+		valid := n.current() && l.canUse(id, gen) && ctx.Err() == nil
+		changed := n.mux != mux
+		m.mu.Unlock()
+		if !valid || changed || err != nil {
+			if c != nil {
+				c.Close()
+			}
+			if !valid {
+				return nil, net.ErrClosed
+			}
+			if changed {
+				continue
+			}
+			if mux.IsClosed() {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-n.ctx.Done():
+					return nil, net.ErrClosed
+				case <-time.After(25 * time.Millisecond):
+				}
+				continue
+			}
+			return nil, err
+		}
+		success = true
+		return &demandConn{Conn: c, network: n}, nil
 	}
-	m.mu.Lock()
-	active := n.current() && l.canUse(id, gen)
-	m.mu.Unlock()
-	if !active {
-		return nil, errors.New("授权已撤销")
-	}
-	c, err := openMux(ctx, n.mux)
-	if err != nil {
-		return nil, err
-	}
-	success = true
-	return &demandConn{Conn: c, network: n}, nil
 }
 
 func networkOf(c channel) *demandNetwork {
@@ -537,7 +694,7 @@ func (n *demandNetwork) observePeer(id string, now time.Time) {
 // bootstrap socket, after both authenticated endpoints agree on this network.
 // The adapter reconnects automatically on path loss or a stale peer report.
 func (n *demandNetwork) maintainSeed(now time.Time, streams int) bool {
-	if n.expired(now, streams) {
+	if !n.host && n.expired(now, streams) {
 		return true
 	}
 	pressure := n.pressure.Swap(false)

@@ -228,6 +228,7 @@ func exerciseTransport(t *testing.T, relay bool, factory fabric.Factory, demand 
 		wait(a, func(v overview) bool { return v.Peers[0].Transport == expected && v.Peers[1].Transport == expected })
 		a.mu.Lock()
 		left, right := a.links[vb.Self.ID], a.links[vc.Self.ID]
+		incoming := left.inbound
 		valid := left.inbound != nil && right.inbound != nil && left.outbound != nil && right.outbound == nil &&
 			left.inbound.name != right.inbound.name && left.inbound.name != left.outbound.name && left.inbound.key != right.inbound.key && left.inbound.key != left.outbound.key &&
 			left.inbound != left.outbound
@@ -236,6 +237,26 @@ func exerciseTransport(t *testing.T, relay bool, factory fabric.Factory, demand 
 			t.Fatal("invalid network isolation or prewarm")
 		}
 		t.Log("three independent directional networks, no prewarmed lanes, target paths", expected)
+		// Kill only the visitor's encrypted service session. Both peers must
+		// accept a new authenticated stream on their original native pair.
+		b.mu.Lock()
+		outbound := b.links[va.Self.ID].outbound
+		old := outbound.mux
+		b.mu.Unlock()
+		old.Close()
+		wait(b, func(v overview) bool { return v.Peers[0].LocalReport.Performance.Recovered > 0 })
+		wait(a, func(v overview) bool { return v.Peers[0].LocalReport.Performance.Recovered > 0 })
+		b.mu.Lock()
+		preserved := b.links[va.Self.ID].outbound == outbound && outbound.mux != nil && outbound.mux != old
+		b.mu.Unlock()
+		a.mu.Lock()
+		preserved = preserved && a.links[vb.Self.ID].inbound == incoming
+		a.mu.Unlock()
+		if !preserved {
+			t.Fatal("replaced native network on service break")
+		}
+		read(b, "one")
+		t.Log("same native pair after forced service break, HTTP verified", expected)
 	}
 	// Keep simultaneous streams open in both directions. The first request
 	// line must be acknowledged by the remote grant before we change access.
@@ -400,11 +421,23 @@ func exerciseTransport(t *testing.T, relay bool, factory fabric.Factory, demand 
 		t.Fatal("identity changed on reload")
 	}
 	wait(a, func(v overview) bool { return v.Peers[0].Status == "online" && v.Peers[1].Status == "online" })
-	for _, p := range state(a).Peers {
-		if len(demand) > 0 && p.Transport != "idle" {
-			t.Fatal("business path started before demand", p.Transport)
+	if len(demand) > 0 {
+		// The last successful local visit was to B. C has the same IP but
+		// is shadowed. Incoming prewarms from B/C are independent.
+		wait(a, func(_ overview) bool {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			n := a.links[vb.Self.ID].outbound
+			return n != nil && n.warm && n.mux != nil
+		})
+		a.mu.Lock()
+		bLink, cLink := a.links[vb.Self.ID], a.links[vc.Self.ID]
+		isolated := cLink.outbound == nil && bLink.perf.open.n.Load() == 0 && cLink.perf.open.n.Load() == 0 && bLink.outbound.mux.NumStreams() == 0
+		a.mu.Unlock()
+		if !isolated {
+			t.Fatal("prewarm opened a service or selected a shadowed device")
 		}
-
+		t.Log("reloaded recent authorized direction only, no application streams")
 	}
 	for _, p := range state(a).Peers {
 		if !p.Assets {

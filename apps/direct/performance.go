@@ -17,21 +17,33 @@ func (t *timing) mean() uint64 {
 }
 
 type performance struct {
-	paths                                   [2][3]atomic.Uint64
-	dropped, compressed, failures, switches atomic.Uint64
+	networks, recovered, probeMiss, busy, targetErrors, denied atomic.Uint64
+	openFailures, labelFailures, responseFailures, unreachable atomic.Uint64
+	paths                                                      [2][3]atomic.Uint64
+	dropped, compressed, failures, switches                    atomic.Uint64
 
 	signaling, engine, connect, verify, open, resolve, dial, first timing
 }
 type perfReport struct {
-	Unknown    uint64    `json:"unknownBytes"`
-	Dropped    uint64    `json:"udpDrops"`
-	Incoming   [3]uint64 `json:"incomingBytes"`
-	Outgoing   [3]uint64 `json:"outgoingBytes"`
-	Direct     uint64    `json:"directBytes"`
-	Relay      uint64    `json:"relayBytes"`
-	Compressed uint64    `json:"compressedFrames"`
-	Failures   uint64    `json:"failedOpens"`
-	Switches   uint64    `json:"switches"`
+	Networks         uint64    `json:"networks"`
+	Recovered        uint64    `json:"recovered"`
+	ProbeMiss        uint64    `json:"probeMiss"`
+	Busy             uint64    `json:"busy"`
+	TargetErrors     uint64    `json:"targetErrors"`
+	Denied           uint64    `json:"denied"`
+	OpenFailures     uint64    `json:"openFailures"`
+	LabelFailures    uint64    `json:"labelFailures"`
+	ResponseFailures uint64    `json:"responseFailures"`
+	Unreachable      uint64    `json:"unreachable"`
+	Unknown          uint64    `json:"unknownBytes"`
+	Dropped          uint64    `json:"udpDrops"`
+	Incoming         [3]uint64 `json:"incomingBytes"`
+	Outgoing         [3]uint64 `json:"outgoingBytes"`
+	Direct           uint64    `json:"directBytes"`
+	Relay            uint64    `json:"relayBytes"`
+	Compressed       uint64    `json:"compressedFrames"`
+	Failures         uint64    `json:"failedOpens"`
+	Switches         uint64    `json:"switches"`
 
 	Signaling uint64 `json:"signalMS"`
 
@@ -47,6 +59,9 @@ type perfReport struct {
 
 func (p *performance) report() *perfReport {
 	r := &perfReport{
+		Networks: p.networks.Load(), Recovered: p.recovered.Load(), ProbeMiss: p.probeMiss.Load(),
+		Busy: p.busy.Load(), TargetErrors: p.targetErrors.Load(), Denied: p.denied.Load(),
+		OpenFailures: p.openFailures.Load(), LabelFailures: p.labelFailures.Load(), ResponseFailures: p.responseFailures.Load(), Unreachable: p.unreachable.Load(),
 		Compressed: p.compressed.Load(), Failures: p.failures.Load(), Switches: p.switches.Load(),
 		Signaling: p.signaling.mean(), Engine: p.engine.mean(), Connect: p.connect.mean(), Verify: p.verify.mean(),
 		Open: p.open.mean(), Resolve: p.resolve.mean(), Dial: p.dial.mean(), First: p.first.mean(), OpenCount: p.open.n.Load(), Dropped: p.dropped.Load(),

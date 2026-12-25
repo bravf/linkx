@@ -60,8 +60,9 @@ func (d pathReport) valid() bool {
 }
 
 func (l *link) localReport() pathReport {
-	d := l.diagnostic
+	var d pathReport
 	d.Stage, _ = l.demandStatus()
+	d.Drops, d.LastDrop = l.drops, l.lastDrop
 	d.Performance = l.perf.report()
 	d.OnlineMS, d.DirectMS = l.onlineMS, l.directMS
 	d.Frozen = l.online && !l.admitting(time.Now())
@@ -69,6 +70,9 @@ func (l *link) localReport() pathReport {
 		if n == nil || !n.current() {
 			continue
 		}
+		// Never borrow a retired network's milestones. Prefer the access direction.
+		d.Diagnostics = n.stats
+		d.Startup = n.startup
 		t := n.trace
 		if n.host {
 			d.Inbound = &t
@@ -93,10 +97,10 @@ func (l *link) localReport() pathReport {
 
 func (l *link) heartbeat() message {
 	v := message{Kind: "ping", Stamp: time.Now().UnixMilli()}
-	if n := l.inbound; n != nil && n.route() == "direct" {
+	if n := l.inbound; n != nil && n.mux != nil && n.route() == "direct" {
 		v.SharedDirect = n.request
 	}
-	if n := l.outbound; n != nil && n.route() == "direct" {
+	if n := l.outbound; n != nil && n.mux != nil && n.route() == "direct" {
 		v.AccessDirect = n.request
 	}
 	{
@@ -106,25 +110,22 @@ func (l *link) heartbeat() message {
 	return v
 }
 
-func (l *link) recordDiagnostic(d easytier.Diagnostics) {
-	l.diagnostic.Diagnostics = d
-}
-
 type natSample struct {
 	MS  uint32 `json:"ms"`
 	UDP string `json:"udp"`
 	TCP string `json:"tcp"`
 }
 type nativeTrace struct {
-	Events  easytier.Events `json:"events"`
-	History []natSample     `json:"history,omitempty"`
+	DirectMS int64           `json:"directMS,omitempty"`
+	Events   easytier.Events `json:"events"`
+	History  []natSample     `json:"history,omitempty"`
 }
 
 func (t *nativeTrace) valid() bool {
 	if t == nil {
 		return true
 	}
-	if len(t.History) > 8 {
+	if t.DirectMS < 0 || len(t.History) > 8 {
 		return false
 	}
 	for _, v := range t.History {

@@ -2,10 +2,14 @@ import { useState } from "react";
 import { Copy, Check } from "lucide-react";
 
 type Trace = {
+  directMS?: number;
   history?: { ms: number; udp: string; tcp: string }[];
   events: [number, number][];
 };
 type PerformanceReport = {
+  networks?: number; recovered?: number; probeMiss?: number; busy?: number;
+  targetErrors?: number; denied?: number; openFailures?: number; labelFailures?: number;
+  responseFailures?: number; unreachable?: number;
   incomingBytes?: number[];
   outgoingBytes?: number[];
   udpDrops?: number;
@@ -16,6 +20,7 @@ type PerformanceReport = {
   openMS: number; resolveMS: number; dialMS: number; firstMS: number;
 };
 export type PathReport = {
+  drops?: number; lastDrop?: "closed" | "timeout" | "io";
   inbound?: Trace;
   outbound?: Trace;
   frozen?: boolean;
@@ -75,7 +80,7 @@ function traceLines(d?: PathReport) {
       const value = t.events?.[i];
       return value?.[0] ? [label + " " + value[0] + " 次，最近 " + elapsed(value[1])] : [];
     });
-    return [title, ...types, ...counts];
+    return [title, "本轮建网到直连 " + elapsed(t.directMS), ...types, ...counts];
   });
 }
 
@@ -99,7 +104,17 @@ function performanceRows(p?: PerformanceReport, s?: PathReport["startup"], showS
     ["连接目标", elapsed(p?.dialMS)],
     ["首字节", elapsed(p?.firstMS)],
     ["开流尝试", String(p?.openCount ?? "—")],
-    ["连接失败", String(p?.failedOpens ?? "—")],
+    ["开流失败", String(p?.failedOpens ?? "—")],
+    ["等待通道失败", String(p?.openFailures ?? "—")],
+    ["发送访问请求失败", String(p?.labelFailures ?? "—")],
+    ["应答中断或超时", String(p?.responseFailures ?? "—")],
+    ["共享端报告未接通", String(p?.unreachable ?? "—")],
+    ["本端授权或目标检查失败", String(p?.denied ?? "—")],
+    ["本端连接目标失败", String(p?.targetErrors ?? "—")],
+    ["本端并发或频率受限", String(p?.busy ?? "—")],
+    ["独立网络启动次数", String(p?.networks ?? "—")],
+    ["心跳超时复核次数", String(p?.probeMiss ?? "—")],
+    ["原网络恢复成功次数", String(p?.recovered ?? "—")],
     ["路径切换", String(p?.switches ?? "—")],
     ["压缩帧数", String(p?.compressedFrames ?? "—")],
     ["我访问对方（B）", p?.outgoingBytes?.join(" · ") ?? "—"],
@@ -112,6 +127,8 @@ function diagnosticRows(d: PathReport) {
   const active = d.stage !== "idle" && d.stage !== "joining";
   return [
     ["当前阶段", stages[d.stage] || "等待更新"],
+    ["业务通道中断", d.drops == null ? "—" : d.drops + " 次"],
+    ["最近中断原因", d.lastDrop ? ({closed:"业务会话关闭", timeout:"心跳复核失败", io:"心跳连接中断"}[d.lastDrop] || "—") : "—"],
     ["授权同步就绪", elapsed(d.onlineMS)],
     ["首次观察到直连", elapsed(d.directMS)],
     ["UDP NAT", active ? nat[d.udp] || "未判定" : "—"],
@@ -126,7 +143,7 @@ export function PathDiagnostics({ local, remote, summary }: {
 }) {
   const [copied, setCopied] = useState("");
   const hint = local.frozen ? "授权同步中断，已暂停新访问。恢复后将重新核对授权。"
-      : local.stage === "idle" ? "设备在线。首次访问已授权服务时自动建立独立通道。"
+      : local.stage === "idle" ? "设备在线。访问已授权服务时会自动建立通道。"
       : local.stage === "joining" ? "正在建立独立通道，完成后会继续本次访问。"
       : "服务路径由网络组件自动选择。授权同步使用独立的加密连接。";
   const left = diagnosticRows(local);
@@ -161,6 +178,7 @@ export function PathDiagnostics({ local, remote, summary }: {
       <summary>传输详情</summary>
       <p>{order}</p>
       {showStartup && <p>从“本端接入协调节点”到“底层路径接入”均为本轮直连组件启动后的时间点，各项可同时进行，无需相加。横线表示未观察到该步骤。</p>}
+      <p>开流失败按访问端统计。共享端的目标检查、拨号失败和限流单独记录，双方数字可能对应同一请求。双向同时访问时，上方网络类型和启动时间优先显示本机访问方向。</p>
       <p>其他耗时为本次连接的平均值。首字节按新建 TCP 连接统计，包含应用等待时间。</p>
       <table aria-label="传输详情">
         <thead><tr><th>检测项</th><th>本机</th><th>对端</th></tr></thead>

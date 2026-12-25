@@ -38,7 +38,7 @@ tar -xzf "$upload/site.tgz" -C "$release/site" --no-same-owner
 find "$release/site" -type f -exec chmod 0644 {} +
 chmod 755 "$release/site/downloads"
 (cd "$release/site/downloads" && sha256sum -c SHA256SUMS.txt)
-grep -q 'LINKX · 0.32.0' "$release/site/index.html"
+grep -q 'LINKX · 0.33.1' "$release/site/index.html"
 unit=/etc/systemd/system/linkx-seed.service
 drop=/etc/systemd/system/linkx-discovery.service.d/31-fabric.conf
 files=("$cfg" "$unit" "$drop" /usr/local/bin/linkx-{seed,discovery,easytier-core})

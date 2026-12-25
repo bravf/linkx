@@ -22,7 +22,7 @@ import (
 
 const streamPrefix = "linkx/5/service/"
 
-var clientVersion = "0.32.0"
+var clientVersion = "0.33.1"
 var errControlLost = errors.New("控制通道已断开")
 
 type message struct {
@@ -65,7 +65,9 @@ type link struct {
 	lastAck            int64
 	started            time.Time
 	onlineMS, directMS int64
-	diagnostic         pathReport
+	warmTried          bool
+	drops              uint32
+	lastDrop           string
 	remoteReport       *pathReport
 
 	peerVersion, pathFailure string
@@ -459,12 +461,14 @@ func (l *link) serve(id, request string, c channel) {
 	}
 	l.m.mu.Unlock()
 	if !active || g == nil || g.ctx.Err() != nil {
+		l.perf.denied.Add(1)
 		return
 	}
 	lookup := time.Now()
 	t, e := g.resolve(request, l.m.loopback)
 	l.perf.resolve.record(lookup)
 	if e != nil || g.ctx.Err() != nil {
+		l.perf.denied.Add(1)
 		if e != nil && g.ctx.Err() == nil && g.t.stamp == websiteGrant {
 			l.event("网站未接通 · " + g.svc.Name + " · " + e.Error())
 		}
@@ -486,6 +490,7 @@ func (l *link) serve(id, request string, c channel) {
 	conn, e := t.dial(g.ctx)
 	l.perf.dial.record(dialStart)
 	if e != nil {
+		l.perf.targetErrors.Add(1)
 		c.Write([]byte{0})
 		if errors.Is(e, errProxy) {
 			l.event("系统代理未接通 · " + name)
@@ -524,9 +529,11 @@ func (l *link) dial(ctx context.Context, s service, a netip.AddrPort, conn net.C
 	defer l.releaseFlow()
 	began := time.Now()
 	reported := false
+	failure := &l.perf.openFailures
 	defer func() {
 		if !reported {
 			if ctx.Err() == nil {
+				failure.Add(1)
 				l.perf.failures.Add(1)
 			}
 			l.report(ctx, s, "interrupted")
@@ -550,6 +557,7 @@ func (l *link) dial(ctx context.Context, s service, a netip.AddrPort, conn net.C
 		if err != nil {
 			return
 		}
+		failure = &l.perf.labelFailures
 		f := framed{stream}
 		if ctx.Err() != nil {
 			f.Close()
@@ -583,18 +591,24 @@ func (l *link) dial(ctx context.Context, s service, a netip.AddrPort, conn net.C
 		}
 		return
 	}
+	failure = &l.perf.responseFailures
 	ready := func() bool {
 		c.SetReadDeadline(time.Now().Add(10 * time.Second))
 		var b [8]byte
 		n, e := c.Read(b[:])
 		if e != nil || n != 1 || b[0] != 1 {
 			if e == nil && n == 1 && b[0] == 0 {
+				l.perf.unreachable.Add(1)
 				l.perf.failures.Add(1)
 				l.report(ctx, s, "unreachable")
 				reported = true
 			}
 			if ctx.Err() == nil {
-				l.event("访问失败，请检查共享端服务 · " + s.Name)
+				if reported {
+					l.event("共享端未接通目标 · " + s.Name)
+				} else {
+					l.event("等待共享端应答中断 · " + s.Name)
+				}
 			}
 			return false
 		}
@@ -602,7 +616,11 @@ func (l *link) dial(ctx context.Context, s service, a netip.AddrPort, conn net.C
 		l.report(ctx, s, "reachable")
 		reported = true
 		if conn != nil {
-			l.event("本机访问 · " + s.Name)
+			l.m.mu.Lock()
+			if l.ctx.Err() == nil {
+				l.m.appendRecord(record{At: time.Now().Unix(), Device: l.name(), Event: "本机访问 · " + s.Name, Recent: recentTag(l.peerID, s.ID)})
+			}
+			l.m.mu.Unlock()
 		}
 		return true
 	}

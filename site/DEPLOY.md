@@ -1,6 +1,6 @@
-# LinkX 0.32.0 发布与回滚
+# LinkX 0.33.1 发布与回滚
 
-官网为 https://linkx.mushayu.com/ 。本版只提供设备协议 `device-v5`。建议两端都升级。保留原有设备目录、配对、授权和访问优先级。客户端首次访问已授权服务时按方向建立业务网络。
+官网为 https://linkx.mushayu.com/ 。本版只提供设备协议 `device-v5`。建议两端都升级。保留原有设备目录、配对、授权和访问优先级。客户端按方向建网，重连后可提前准备最近使用的授权网络。
 
 ## 生产拓扑
 
@@ -28,7 +28,7 @@ Nginx 通过 HTTPS 443 提供静态网站和 API。站点根目录为 `/srv/link
 ```sh
 (
   set -eu
-  release="$PWD/releases/linkx-v0.32.0"
+  release="$PWD/releases/linkx-v0.33.1"
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   cd "$tmp"

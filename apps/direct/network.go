@@ -387,6 +387,7 @@ func (n *network) update(c net.Conn) {
 		n.failed = failed
 		m.netNote = res.Error
 		n.ready = true
+		n.prewarm(time.Now())
 		m.mu.Unlock()
 		select {
 		case <-n.ctx.Done():

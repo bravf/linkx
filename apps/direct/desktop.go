@@ -56,6 +56,7 @@ type rule struct {
 	Index   int      `json:"index"`
 }
 type record struct {
+	Recent string `json:"recent,omitempty"`
 	At     int64  `json:"at"`
 	Device string `json:"device"`
 	Event  string `json:"event"`
@@ -244,7 +245,10 @@ func writePrivate(path string, v any) error {
 }
 func (m *manager) save() error { return writePrivate(m.path, m.cfg) }
 func (m *manager) log(who, event string) {
-	m.logs = append([]record{{time.Now().Unix(), who, event}}, m.logs...)
+	m.appendRecord(record{At: time.Now().Unix(), Device: who, Event: event})
+}
+func (m *manager) appendRecord(r record) {
+	m.logs = append([]record{r}, m.logs...)
 	if len(m.logs) > 200 {
 		m.logs = m.logs[:200]
 	}
