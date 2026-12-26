@@ -22,7 +22,7 @@ import (
 
 const streamPrefix = "linkx/5/service/"
 
-var clientVersion = "0.34.0"
+var clientVersion = "0.34.1"
 var errControlLost = errors.New("控制通道已断开")
 
 type message struct {

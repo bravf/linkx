@@ -192,3 +192,91 @@ func TestPressureAndFallback(t *testing.T) {
 		t.Fatal("idle under pressure")
 	}
 }
+
+func TestIdleDirectRetention(t *testing.T) {
+	now := time.Now()
+	for _, host := range []bool{false, true} {
+		n := &demandNetwork{host: host, request: "r", directSince: now.Add(-time.Hour), idleSince: now.Add(-time.Hour)}
+		n.path.Store("direct")
+		seed, cancel := context.WithCancel(t.Context())
+		n.seedCancel = cancel
+		n.observePeer("r", now)
+		if n.maintainSeed(now, 0) || n.parked || seed.Err() != nil {
+			t.Fatal("healthy idle path was released without pressure")
+		}
+		later := now.Add(12 * time.Hour)
+		n.observePeer("r", later)
+		n.pressure.Store(true)
+		if n.maintainSeed(later, 0) || !n.parked || seed.Err() == nil {
+			t.Fatal("idle direct network should surrender only its bootstrap socket")
+		}
+		cancel()
+		n.path.Store("relay")
+		fallback := later.Add(3 * time.Second)
+		if n.maintainSeed(fallback, 0) || n.parked || n.maintainSeed(fallback.Add(networkIdle-time.Millisecond), 0) {
+			t.Fatal("direct idle time counted against fallback")
+		}
+		if n.maintainSeed(fallback.Add(networkIdle), 0) != !host {
+			t.Fatal("only visitor should retire after full relay budget")
+		}
+	}
+}
+
+func TestDirectRetentionRequiresFreshPeer(t *testing.T) {
+	now := time.Now()
+	for _, id := range []string{"r", "previous", ""} {
+		n := &demandNetwork{request: "r", directSince: now.Add(-time.Hour), idleSince: now.Add(-time.Hour)}
+		n.path.Store("direct")
+		n.observePeer("r", now)
+		if n.maintainSeed(now, 0) {
+			t.Fatal("initial confirmation ignored")
+		}
+		n.parked = true
+		n.observePeer(id, now)
+		lost := now.Add(13 * time.Second)
+		if id != "r" {
+			lost = now
+		}
+		if n.maintainSeed(lost, 0) || n.parked || !n.maintainSeed(lost.Add(networkIdle), 0) {
+			t.Fatal("stale or unrelated confirmation kept the network alive", id)
+		}
+	}
+}
+
+func TestIdleDirectCancellation(t *testing.T) {
+	for _, action := range []string{"disconnect", "revoke", "stop receiving"} {
+		t.Run(action, func(t *testing.T) {
+			m := &manager{links: map[string]*link{}}
+			m.cfg.Peers = []trust{{device: device{ID: "p"}}}
+			l := m.newLink(false, "", "p")
+			defer l.cancel()
+			m.links["p"] = l
+			l.online = true
+			n := l.newDemand(action == "revoke", "r")
+			n.path.Store("direct")
+			now := time.Now()
+			n.observePeer("r", now)
+			if n.maintainSeed(now, 0) {
+				t.Fatal("unexpected retirement")
+			}
+			switch action {
+			case "disconnect":
+				l.stop()
+			case "revoke":
+				ctx, cancel := context.WithCancel(l.ctx)
+				defer cancel()
+				l.grants["last"] = &grant{ctx: ctx, cancel: cancel}
+				l.syncGrants(grantSnapshot{})
+				if ctx.Err() == nil {
+					t.Fatal("last grant still active")
+				}
+			case "stop receiving":
+				m.cfg.Peers[0].NoAccess = true
+				l.syncGrants(grantSnapshot{})
+			}
+			if n.ctx.Err() == nil || n.current() {
+				t.Fatal("idle direct network survived explicit shutdown")
+			}
+		})
+	}
+}

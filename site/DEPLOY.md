@@ -1,6 +1,6 @@
-# LinkX 0.34.0 发布与回滚
+# LinkX 0.34.1 发布与回滚
 
-官网为 https://linkx.mushayu.com/ 。本版只提供设备协议 `device-v5`。0.34.0 测试版使用现有云端协议。两端均升级后才会尝试 QUIC 业务传输。保留原有设备目录、配对、授权和访问优先级。客户端按方向建网，重连后可提前准备最近使用的授权网络。
+官网为 https://linkx.mushayu.com/ 。本版只提供设备协议 `device-v5`。0.34.1 测试版使用现有云端协议。双方使用 0.34.0 或更新版本即可尝试 QUIC。0.34.1 的空闲保留策略由访问端执行。保留原有设备目录、配对、授权和访问优先级。客户端按方向建网，重连后可提前准备最近使用的授权网络。
 
 ## 生产拓扑
 
@@ -28,7 +28,7 @@ Nginx 通过 HTTPS 443 提供静态网站和 API。站点根目录为 `/srv/link
 ```sh
 (
   set -eu
-  release="$PWD/releases/linkx-v0.34.0"
+  release="$PWD/releases/linkx-v0.34.1"
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   cd "$tmp"

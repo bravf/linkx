@@ -49,8 +49,10 @@ func TestColdFanIn(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	root := t.TempDir()
+	mode := os.Getenv("LINKX_LOAD")
 	makeClient := func(i int) *manager {
-		m, e := loadManagerWithEngine(filepath.Join(root, fmt.Sprintf("dev%d", i)), true, &easytier.RoutedFixture{LoopbackFactory: lib, Direct: os.Getenv("LINKX_LOAD") == "busy" || (os.Getenv("LINKX_LOAD") == "mixed" && (i == 0 || i%2 == 0))})
+		direct := mode == "busy" || mode == "idle-direct" || (mode == "mixed" && i%2 == 0)
+		m, e := loadManagerWithEngine(filepath.Join(root, fmt.Sprintf("dev%d", i)), true, &easytier.RoutedFixture{LoopbackFactory: lib, Direct: direct})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -112,9 +114,9 @@ func TestColdFanIn(t *testing.T) {
 		t.Fatalf("only %d online", n)
 	}
 	t.Logf("synced %d independent identities in %v", online, time.Since(start))
-	if mode := os.Getenv("LINKX_LOAD"); mode != "" {
-		if mode == "idle" {
-			checkIdleReopen(t, host, visitors[0], ready)
+	if mode != "" {
+		if mode == "idle" || mode == "idle-direct" {
+			checkIdleReopen(t, host, visitors[0], ready, mode == "idle-direct")
 			return
 		}
 		if mode == "cycles" {

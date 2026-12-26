@@ -279,9 +279,9 @@ func cycleOnline(t *testing.T, host *manager, visitors []*manager, ready func() 
 	}
 }
 
-// Wait for the real production idle budget. Ensure reclaiming a directional
-// network leaves the pairing online and a later visit creates a fresh lease.
-func checkIdleReopen(t *testing.T, host, visitor *manager, ready func() int) {
+// Wait out the production idle budget. A direct visit must reuse the original
+// network and QUIC session, while a relay visit must create a new network.
+func checkIdleReopen(t *testing.T, host, visitor *manager, ready func() int, direct bool) {
 	t.Helper()
 	inspect := func(m *manager, peer string, shared bool) (*link, *demandNetwork, string) {
 		m.mu.Lock()
@@ -313,7 +313,54 @@ func checkIdleReopen(t *testing.T, host, visitor *manager, ready func() int) {
 	if proto != "quic" || other != "quic" {
 		t.Fatal("missing QUIC", proto, other)
 	}
+	if direct {
+		confirmed := func(m *manager, n *demandNetwork) bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return n.current() && n.route() == "direct" && time.Since(n.peerDirect) <= 12*time.Second && n.refs == 0 && n.mux != nil && n.mux.NumStreams() == 0
+		}
+		deadline := time.Now().Add(30 * time.Second)
+		for !confirmed(visitor, out) || !confirmed(host, in) {
+			if time.Now().After(deadline) {
+				t.Fatal("no idle direct path confirmed by both endpoints")
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		visitor.mu.Lock()
+		session := out.mux
+		visitor.mu.Unlock()
+		start := time.Now()
+		t.Log("both endpoints confirmed an idle direct path")
+		for time.Since(start) < networkIdle+10*time.Second {
+			time.Sleep(time.Second)
+			if !confirmed(visitor, out) || !confirmed(host, in) || ready() != 100 {
+				t.Fatal("lost idle direct path or control after", time.Since(start))
+			}
+		}
+		elapsed, route, err := loadRequest(visitor, true)
+		if err != nil || route != "direct" {
+			t.Fatal("direct revisit", route, err)
+		}
+		current, next, _ := inspect(visitor, hID, false)
+		remote, accepted, _ := inspect(host, vID, true)
+		visitor.mu.Lock()
+		sameSession := out.mux == session
+		visitor.mu.Unlock()
+		if current != a || remote != b || next != out || accepted != in || !sameSession {
+			t.Fatal("direct revisit rebuilt the network or service session")
+		}
+		t.Logf("reused original QUIC session after %v, bulk body checked, first byte %v", time.Since(start), elapsed)
+		return
+	}
 	start := time.Now()
+	// The first response can arrive before the first native route sample.
+	for out.route() != "relay" || in.route() != "relay" {
+		if time.Since(start) > 30*time.Second {
+			t.Fatal("expected relay on both endpoints", out.route(), in.route())
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Log("both endpoints observed relay")
 	for {
 		time.Sleep(time.Second)
 		current, c, _ := inspect(visitor, hID, false)

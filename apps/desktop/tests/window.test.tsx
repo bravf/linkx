@@ -368,17 +368,44 @@ it("shows the current service transport and its own latency", async () => {
   expect(document.body.textContent).not.toContain("已中继");
 });
 
-it("shows availability in the list and the service path in details", async () => {
+it("shows a quiet path icon per device and the full service path in details", async () => {
   await mount({
     ...state,
     peers: [peer, { ...peer, id: "relay", name: "远程 Mac", transport: "relay" }],
   });
   expect(document.body.textContent).not.toMatch(/已中继|已直连/);
+  expect($(".servicePath.direct").title).toBe("服务访问 · 已直连");
+  expect($(".servicePath.relay").title).toBe("服务访问 · 已中继");
   await click('[aria-label="远程 Mac 的设备设置"]');
+  expect($(".servicePath.relay").getAttribute("aria-label")).toBe("服务访问 · 已中继");
   expect($(".diagnostics").textContent).toContain("已中继 · 12 ms");
   await click("nav button:first-child");
   await click('[aria-label="家庭 Windows 的设备设置"]');
   expect($(".diagnostics").textContent).toContain("已直连 · 12 ms");
+});
+
+it("updates the service path without inferring a path from latency or online status", async () => {
+  await mount({ ...state, peers: [{ ...peer, transport: "idle" }] });
+  expect(document.querySelector(".servicePath")).toBeNull();
+  let revision = 1;
+  for (const [status, transport, label] of [
+    ["online", "joining", null],
+    ["online", "relay", "已中继"],
+    ["online", "direct", "已直连"],
+    ["online", "mixed", "直连和中继"],
+    ["online", "unknown", null],
+    ["online", undefined, null],
+    ["offline", "direct", null],
+    ["paused", "relay", null],
+  ]) {
+    ipc.mockResolvedValueOnce({
+      ...state, revision: ++revision, peers: [{ ...peer, status, transport }],
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    const icon = document.querySelector('.badge [role="img"]');
+    if (label) expect(icon?.getAttribute("aria-label")).toBe("服务访问 · " + label);
+    else expect(icon).toBeNull();
+  }
 });
 
 it("does not present idle authorization sync as a direct or relay path", async () => {

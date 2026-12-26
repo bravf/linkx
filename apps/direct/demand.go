@@ -444,15 +444,17 @@ func (n *demandNetwork) monitor(pair easytier.Pair, mux serviceSession) dropReas
 	m := l.m
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
+	n.sample(pair)
 	for {
-		n.sample(pair)
 		select {
 		case <-n.ctx.Done():
 			return ""
 		case <-mux.CloseChan():
 			return "closed"
-		case now := <-tick.C:
+		case <-tick.C:
+			n.sample(pair)
 			m.mu.Lock()
+			now := time.Now()
 			if n.current() && n.maintainSeed(now, mux.NumStreams()) {
 				why := "空闲回收"
 				if now.Sub(n.idleSince) < networkIdle {
@@ -489,7 +491,7 @@ func (n *demandNetwork) monitor(pair easytier.Pair, mux serviceSession) dropReas
 	}
 }
 func (n *demandNetwork) expired(now time.Time, streams int) bool {
-	if streams > 0 || n.refs > 0 {
+	if streams > 0 || n.refs > 0 || n.idleSince.IsZero() {
 		n.idleSince = now
 		return false
 	}
@@ -780,22 +782,24 @@ func (n *demandNetwork) observePeer(id string, now time.Time) {
 }
 
 // Called under manager.mu. Only the visitor retires an idle room, serialized
-// with new outbound reservations. For busy direct networks release only the
+// with new outbound reservations. For confirmed direct networks release only the
 // bootstrap socket, after both authenticated endpoints agree on this network.
 // The adapter reconnects automatically on path loss or a stale peer report.
 func (n *demandNetwork) maintainSeed(now time.Time, streams int) bool {
+	pressure := n.pressure.Swap(false)
+	if n.route() == "direct" && !n.peerDirect.IsZero() && now.Sub(n.peerDirect) <= 12*time.Second {
+		// Direct time never counts against the idle relay budget. Start a
+		// fresh window if either endpoint loses the confirmed path.
+		n.idleSince = time.Time{}
+		if pressure && !n.parked && !n.directSince.IsZero() && now.Sub(n.directSince) >= 6*time.Second && n.seedCancel != nil {
+			n.parked = true
+			n.seedCancel()
+		}
+		return false
+	}
+	n.parked = false
 	if !n.host && n.expired(now, streams) {
 		return true
 	}
-	pressure := n.pressure.Swap(false)
-	if pressure && !n.host && streams == 0 && n.refs == 0 && now.Sub(n.idleSince) >= 3*time.Second {
-		return true
-	}
-	if n.route() != "direct" || n.peerDirect.IsZero() || now.Sub(n.peerDirect) > 12*time.Second {
-		n.parked = false
-	} else if pressure && !n.parked && !n.directSince.IsZero() && now.Sub(n.directSince) >= 6*time.Second && n.seedCancel != nil {
-		n.parked = true
-		n.seedCancel()
-	}
-	return false
+	return pressure && !n.host && streams == 0 && n.refs == 0 && now.Sub(n.idleSince) >= 3*time.Second
 }

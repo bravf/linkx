@@ -10,6 +10,8 @@ import {
   Check,
   ArrowRight,
   Link2,
+  Cloud,
+  Split,
   X,
   Pencil,
   Trash2,
@@ -163,11 +165,23 @@ function Switch({
   );
 }
 const labels = {
-  online: "已直连",
+  online: "在线",
   connecting: "连接中",
   offline: "等待连接",
   paused: "已暂停",
 };
+function ServicePathIcon({ peer }: { peer: Peer }) {
+  const path = peer.transport;
+  if (peer.status !== "online" || (path !== "direct" && path !== "relay" && path !== "mixed"))
+    return null;
+  const Icon = { direct: Link2, relay: Cloud, mixed: Split }[path];
+  const label = "服务访问 · " + connectionLabel(peer);
+  return (
+    <span className={"servicePath " + path} role="img" title={label} aria-label={label}>
+      <Icon aria-hidden="true" />
+    </span>
+  );
+}
 function connectionLabel(p: Peer) {
   if (p.status !== "online") return labels[p.status];
   switch (p.transport) {
@@ -1973,10 +1987,11 @@ export default function App() {
                     )}
                     {p && (
                       <span className={"badge " + p.status}>
-                        {p.status === "online" ? "在线" : labels[p.status]}
+                        {labels[p.status]}
                         {p.status === "online" && p.latency > 0
                           ? " · " + p.latency + " ms"
                           : ""}
+                        <ServicePathIcon peer={p} />
                       </span>
                     )}
                     {p && (

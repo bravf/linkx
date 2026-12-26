@@ -338,6 +338,19 @@ header p {
 .online:before {
   background: #1cb185;
 }
+.servicePath {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+}
+.servicePath.direct {
+  color: var(--green);
+}
+.servicePath svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 2;
+}
 .connecting:before {
   background: #e89c23;
 }

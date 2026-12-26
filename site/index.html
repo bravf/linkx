@@ -36,7 +36,7 @@
     <section class="hero" id="home">
       <div class="wrap stage">
         <div class="pitch">
-          <a class="release" href="#downloads"><span>v0.34.0 测试版</span> 按需连接，独立授权 <i></i></a>
+          <a class="release" href="#downloads"><span>v0.34.1 测试版</span> 按需连接，独立授权 <i></i></a>
           <h1>远程访问内网<br><em>就像身在本地</em></h1>
           <p>两台电脑配对后，在浏览器或终端里<br>用原来的 IP 或域名访问对方共享的服务。</p>
           <div class="actions">
@@ -243,19 +243,19 @@
     <section class="band downloads" id="downloads">
       <div class="wrap">
         <h2>下载 LinkX 客户端</h2>
-        <p class="sub"><span>LINKX · 0.34.0 测试版</span>两端升级后优先使用 QUIC，协商未成功时可回退到加密 TCP。打开「连接诊断」可查看实际使用的传输方式。升级前请先退出客户端，已有配对、授权和访问顺序会保留。</p>
+        <p class="sub"><span>LINKX · 0.34.1 测试版</span>在设备列表查看直连或中继状态。双方确认的直连在空闲时仍会保留。升级前请先退出客户端，已有配对、授权和访问顺序会保留。</p>
         <div class="packages">
           <article>
             <h3><svg><use href="#win"/></svg>Windows <small>x64</small></h3>
             <p>请使用默认安装目录。安装时需管理员授权，包含 LinkX Network 服务和 Wintun。</p>
             <a href="/downloads/LinkX-Windows-x64-Setup.exe" download class="btn primary"><svg><use href="#down"/></svg>下载 Windows 版</a>
-            <details><summary>查看 EXE 文件的 SHA-256</summary><code data-file="LinkX-Windows-x64-Setup.exe">53ec0852b49239ea8f4eee18278e003c43e731f6a3a03923647d4d932545944c</code></details>
+            <details><summary>查看 EXE 文件的 SHA-256</summary><code data-file="LinkX-Windows-x64-Setup.exe">fe0563f134476b749e8654ebe5496e15bd35929bb9ef91afceb700fc8189bb36</code></details>
           </article>
           <article>
             <h3><svg><use href="#mac"/></svg>macOS <small>Apple 芯片</small></h3>
             <p>macOS 13 及以上。拖到「应用程序」后打开。首次接入或更新网络组件需管理员授权。</p>
             <a href="/downloads/LinkX-macOS-arm64.dmg" download class="btn primary"><svg><use href="#down"/></svg>下载 macOS 版</a>
-            <details><summary>查看 DMG 文件的 SHA-256</summary><code data-file="LinkX-macOS-arm64.dmg">3968ae93b35a5fd712b157141292f0967ddf08c5b9c2324db6cbe3b13811beb4</code></details>
+            <details><summary>查看 DMG 文件的 SHA-256</summary><code data-file="LinkX-macOS-arm64.dmg">80f72af5ec0a7bba3cccc4eaba8065b5f2425d693f6f0349389fa1bd0e63e71e</code></details>
           </article>
         </div>
         <p class="note">安装前请先<a href="/downloads/SHA256SUMS.txt">核对文件校验值</a>。Windows 版未经 Authenticode 签名，Mac 版仅有本机临时签名，未经 Apple Developer ID 签名或公证。系统可能拦截安装或提示未知发布者。</p>
@@ -265,7 +265,7 @@
       <div class="wrap">
         <h2>常见问题</h2>
         <details><summary>配对后，对方能访问我的整个局域网吗？</summary><p>不能。只需一个服务时请写明端口，例如 192.168.1.109:8088。新建私有 IPv4 主机或网段共享时默认开放全部 TCP 和 UDP 端口，网段还包括以后加入的设备。请先核对授权范围。</p></details>
-        <details><summary>连接会经过云服务器吗？</summary><p>双方先通过云端交换短期连接信息，向 LinkX 和第三方 STUN 服务查询公网地址和端口。查询服务可看到出口 IP 和端口。LinkX 默认尝试通过 UPnP 或 NAT-PMP 向路由器申请临时 UDP 映射，仅用于设备间连接，不会直接映射共享服务端口。直连不通时会尝试加密中继，中继服务器转发 TLS 1.3 密文，可见连接地址、时长和流量。设备在线时通过云端加密同步授权。打开共享服务后，可在设备详情的「连接诊断」中查看实际路径。同步连接中断可能影响正在进行的访问。</p></details>
+        <details><summary>连接会经过云服务器吗？</summary><p>双方先通过云端交换短期连接信息，向 LinkX 和第三方 STUN 服务查询公网地址和端口。查询服务可看到出口 IP 和端口。LinkX 默认尝试通过 UPnP 或 NAT-PMP 向路由器申请临时 UDP 映射，仅用于设备间连接，不会直接映射共享服务端口。直连不通时会尝试加密中继，中继服务器转发 TLS 1.3 密文，可见连接地址、时长和流量。设备在线时通过云端加密同步授权。设备列表的链环表示直连，云朵表示中继，分叉表示双向路径不同。同步连接中断可能影响正在进行的访问。</p></details>
         <details><summary>不同网络的 IP 地址相同，访问的是哪一台？</summary><p>在「我的设备」拖动本地网络和已配对设备，按顺序匹配授权范围。默认本地第一，本机自身地址、网关等受保护地址仍保留。选定来源后连接失败不会改走其他设备。也可为单个服务开启独立入口，使用分配的本机端口访问指定设备。</p></details>
         <details><summary>能共享哪些地址和协议？</summary><p>支持 TCP 和 UDP 单播。可填 IP、域名和指定端口，也可共享私有 IPv4 主机或网段，包括系统路由可达且获准共享的 VPN 目标。IPv4 主机和网段可单独允许 Ping，默认关闭。网站代理、回环地址和独立入口仅支持 TCP。暂不支持广播发现和组播。</p></details>
         <details><summary>可以用域名访问 HTTPS 服务吗？</summary><p>可以。粘贴 https://example.com 默认只开放该主机的 TCP 443，输入 example.com 则默认包含子域名和 80、443 两个端口。共享覆盖整个端口，不限制路径。访问端使用临时域名映射，保留 HTTPS 证书校验。其他域名需要单独授权。</p></details>

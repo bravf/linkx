@@ -1,6 +1,6 @@
 [package]
 name = "linkx-desktop"
-version = "0.34.0"
+version = "0.34.1"
 description = "LinkX desktop client"
 authors = ["LinkX"]
 edition = "2024"
