@@ -61,21 +61,34 @@ def main():
         client = native / "easytier-core/src/connectivity/stun/client.rs"
         with client.open("a") as out:
             out.write("\n" + FIXTURE)
-        # Adapt only upstream mock sockets. The original test only allowed one bind.
+        src = native / "easytier-core/src"
+        tcp = src / "connectivity/hole_punch/tcp.rs"
+        with tcp.open("a") as out:
+            out.write("\n" + Path(__file__).with_name("tcp-034.rs").read_text())
+        # Keep clocks aligned under Tokio's virtual time in the disposable test tree.
+        task = src / "foundation/task.rs"
+        task.write_text(task.read_text().replace("std::time::Instant", "tokio::time::Instant"))
+        # The original UDP mock only allowed one bind.
         udp = native / "easytier-core/src/connectivity/hole_punch/udp/client.rs"
         text = udp.read_text()
         common = Path(__file__).with_name("startup.rs").read_text()
         common, marker, _ = common.partition("async fn linkx_timeline(")
         if not marker:
             raise RuntimeError("LinkX test fixture changed")
+        common = common.replace("std::time::Instant", "tokio::time::Instant")
+        common = common.replace("    nat: NatType,", "    nat: NatType,\n    change: bool,")
+        common = common.replace("self.nat as i32", """(if self.change && self.start.elapsed().as_secs() < 19 {
+                NatType::Unknown
+            } else { self.nat }) as i32""")
         retry = Path(__file__).with_name("retry-034.rs").read_text()
         for old, new in [
+            ("use quanta::Instant;", "use tokio::time::Instant;"),
             ("    struct MockSocket {", common + retry + "\n    struct MockSocket {"),
-            ("    struct MockRuntime {", "    struct MockRuntime {\n        gate: Option<Arc<ExternalTaskSignal>>,"),
+            ("    struct MockRuntime {", "    struct MockRuntime {\n        gate: Option<(Arc<ExternalTaskSignal>, u64)>,"),
             ("                drop_syn_packets: 0,", "                gate: None,\n                drop_syn_packets: 0,"),
             ("drop_syn_packets: AtomicUsize::new(self.drop_syn_packets),",
              """drop_syn_packets: AtomicUsize::new(if self.gate.as_ref().is_some_and(
-                    |signal| (signal.linkx_events()[24] >> 32) < 4
+                    |(signal, misses)| (signal.linkx_events()[24] >> 32) < *misses
                 ) { usize::MAX } else { self.drop_syn_packets }),"""),
             ("assert_eq!(socket.local_addr()?.port(), 10000);",
              "if self.gate.is_none() { assert_eq!(socket.local_addr()?.port(), 10000); }"),
@@ -90,7 +103,7 @@ def main():
             "symmetric_tcp_nat_variants_are_ineligible_initiators",
             "sampled_servers_keep_first_two_and_at_most_one_extra",
             "connectivity::hole_punch::udp::task::",
-            "linkx_retries_on_one_task", "--test-threads=1", "--nocapture",
+            "linkx_tcp_timing", "linkx_retries", "--test-threads=1", "--nocapture",
         ], cwd=native, check=True)
 
 
