@@ -31,6 +31,13 @@ const input = async (selector: string, value: string) =>
       }),
     );
   });
+const pick = async (label: string, option: string) => {
+  await click(`[role=combobox][aria-label="${label}"]`);
+  const row = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+    .find(el => el.textContent?.includes(option));
+  expect(row).toBeDefined();
+  await act(async () => row!.click());
+};
 const self = {
   number: "382619472",
   id: "this",
@@ -310,7 +317,7 @@ it("stores an inactive host draft before pairing", async () => {
   await click("nav button:nth-child(2)");
   await click("header button");
   await input(field, "10.3.4.5");
-  expect($<HTMLButtonElement>("form .primary").disabled).toBe(true);
+  expect($<HTMLButtonElement>("form .primary").textContent).toBe("保存草稿");
   const draft = { name: "备用主机", port: 0, ip: "10.3.4.5", peers: [] };
   await input("[aria-label=共享名称]", draft.name);
   ipc.mockResolvedValueOnce({
@@ -319,7 +326,7 @@ it("stores an inactive host draft before pairing", async () => {
     revision: 2,
     rules: [{ ...draft, id: "draft", enabled: false, available: false }],
   });
-  await click(".shareEditor .actions .text");
+  await click(".shareEditor .draftOnly");
   expect(ipc).toHaveBeenLastCalledWith("direct", {
     request: {
       action: "batch",
@@ -468,11 +475,11 @@ it("pins a selected DNS answer and clears earlier selections", async () => {
   await input(field, "project.office.example:8443");
   await click(recipient);
   ipc.mockResolvedValueOnce(["203.0.113.1", "2001:db8::1"]);
-  await click(".shareAdvanced button");
+  await click(".shareAdvanced button:not([role=combobox])");
   expect(ipc).toHaveBeenLastCalledWith("resolve_name", {
     name: "project.office.example",
   });
-  await input("[aria-label=授权地址]", "2001:db8::1");
+  await pick("授权地址", "2001:db8::1");
   expect($<HTMLButtonElement>("form .primary").disabled).toBe(true);
   await confirmShare({
     kind: "endpoint",
@@ -896,7 +903,7 @@ it("allows UDP only and explicit ping after renewed consent", async () => {
   await addShare();
   await input(field, "10.0.1.4");
   await click(recipient);
-  await input("[aria-label=网络协议]", "udp");
+  await pick("网络协议", "UDP");
   await click(".shareAdvanced .choice input");
   expect($<HTMLInputElement>(recipient).checked).toBe(false);
   await confirmShare({ kind: "host", protocol: "udp", ping: true });
@@ -913,13 +920,11 @@ it("copies only missing permissions and submits removals with the original revis
   });
   await click("[aria-label='家庭 Windows 的设备设置']");
   await click(".permissionsButton");
-  await input("select[aria-label=从其他设备复制权限]", "mac");
-  expect($("dialog").textContent).toContain(
-    "新增 1 项 · 移除 0 项 · 已选 2 项",
-  );
-  expect(
-    $<HTMLInputElement>(".permissionList label:last-child input").disabled,
-  ).toBe(true);
+  await pick("从其他设备复制权限", "Mac");
+  expect($(".permissionHeading").textContent).toContain("已选 2 / 2");
+  expect($(".permissionHint").textContent).toContain("新增 1 项");
+  expect(document.querySelectorAll(".permissionList input")).toHaveLength(2);
+  expect(document.querySelector("[role=combobox]")).toBeNull();
   await click(".permissionList input");
   await click("form .primary");
   expect(ipc).toHaveBeenLastCalledWith("direct", {
@@ -1040,7 +1045,7 @@ it("separates service traffic and authorization sync in direct diagnostics and c
       {
         ...peer,
         transport: "direct",
-        control: "加密同步 · 按需组网",
+        control: "加密同步 · 自动组网",
         engine: "已直连",
         downloadRate: 2097152,
         uploadRate: 2048,
@@ -1059,7 +1064,7 @@ it("separates service traffic and authorization sync in direct diagnostics and c
   );
   await click(".pathFoot button");
   const copied = writeText.mock.calls[0][0];
-  expect(copied).toContain("服务访问 已直连 · 12 ms\n授权同步 加密同步 · 按需组网");
+  expect(copied).toContain("服务访问 已直连 · 12 ms\n授权同步 加密同步 · 自动组网");
   expect(copied).toContain("授权同步就绪 / 1.8 秒");
   expect(copied).toContain("首次观察到直连 / 3.1 秒");
   expect(copied).not.toMatch(/并行通道|活动连接|可用到直连|中继数据通道/);
@@ -1365,4 +1370,60 @@ it("counts active visitors once and separates incoming from outgoing history", a
   await click(".shareFilters button:nth-child(3)");
   expect(document.querySelectorAll(".log")).toHaveLength(1);
   expect($(".log").textContent).toContain("对方访问");
+});
+
+const openPermissions = async (rules: unknown[]) => {
+  await mount({ ...state, peers: [peer, { ...peer, id: "mac", name: "Mac" }], rules });
+  await click(".settingsButton");
+  await click(".permissionsButton");
+};
+it("offers a single next step without granting anything on an empty device", async () => {
+  await openPermissions([]);
+  expect($("dialog").textContent).toContain("还没有共享服务");
+  expect(document.querySelector("dialog form, dialog [role=combobox]")).toBeNull();
+  await click(".permissionEmpty button");
+  expect($("dialog h2").textContent).toBe("添加共享");
+  expect(document.querySelector("dialog input:checked")).toBeNull();
+  expect(ipc).toHaveBeenCalledTimes(1);
+});
+it("takes draft-only permission management directly to drafts", async () => {
+  await openPermissions([{ ...shared, enabled: false, peers: [] }]);
+  expect($("dialog").textContent).toContain("查看草稿");
+  await click(".permissionEmpty button");
+  expect($("h1").textContent).toBe("我的共享");
+  expect($(".shareFilters [aria-pressed=true]").textContent).toContain("草稿");
+  expect(ipc).toHaveBeenCalledTimes(1);
+});
+it("hides irrelevant copy sources and restores the original permissions", async () => {
+  await openPermissions([shared]);
+  expect(document.querySelector("dialog [role=combobox]")).toBeNull();
+  await click(".permissionList input");
+  expect($(".permissionHint").textContent).toContain("断开");
+  await click(".permissionHeading .text");
+  expect($<HTMLInputElement>(".permissionList input").checked).toBe(true);
+  expect($<HTMLButtonElement>("dialog .primary").disabled).toBe(true);
+});
+it("supports keyboard selection and Escape without submitting the dialog", async () => {
+  await addShare();
+  await input(field, "10.0.0.42:8000");
+  const box = $('[aria-label="网络协议"]');
+  const press = async (key: string) => act(async () => {
+    box.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+  await press("ArrowDown");
+  await press("Escape");
+  expect(document.querySelector("[role=listbox]")).toBeNull();
+  expect(box.textContent).toBe("TCP");
+  await press("End");
+  await press("Enter");
+  expect(box.textContent).toBe("TCP + UDP");
+  expect(ipc).toHaveBeenCalledTimes(1);
+});
+it("blocks permission changes when the snapshot is stale", async () => {
+  await openPermissions([shared]);
+  await click(".permissionList input");
+  ipc.mockResolvedValueOnce({ ...state, rules: [shared], stamp: "v2", revision: 2 });
+  await tick(1200);
+  expect($("dialog [role=alert]").textContent).toContain("重新打开");
+  expect(document.querySelector("dialog form")).toBeNull();
 });

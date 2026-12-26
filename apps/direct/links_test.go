@@ -237,7 +237,7 @@ func exerciseTransport(t *testing.T, relay bool, factory fabric.Factory, demand 
 		if !valid {
 			t.Fatal("invalid network isolation or prewarm")
 		}
-		t.Log("three independent directional networks, no prewarmed lanes, target paths", expected)
+		t.Log("three independent directional networks, no shadowed lanes, target paths", expected)
 		// Kill only the visitor's encrypted service session. Both peers must
 		// accept a new authenticated stream on their original native pair.
 		b.mu.Lock()
@@ -427,7 +427,7 @@ func exerciseTransport(t *testing.T, relay bool, factory fabric.Factory, demand 
 	}
 	wait(a, func(v overview) bool { return v.Peers[0].Status == "online" && v.Peers[1].Status == "online" })
 	if len(demand) > 0 {
-		// The last successful local visit was to B. C has the same IP but
+		// B is first in the access order. C has the same IP but
 		// is shadowed. Incoming prewarms from B/C are independent.
 		wait(a, func(_ overview) bool {
 			a.mu.Lock()
@@ -442,7 +442,7 @@ func exerciseTransport(t *testing.T, relay bool, factory fabric.Factory, demand 
 		if !isolated {
 			t.Fatal("prewarm opened a service or selected a shadowed device")
 		}
-		t.Log("reloaded recent authorized direction only, no application streams")
+		t.Log("prewarmed effective direction only, no application streams")
 	}
 	for _, p := range state(a).Peers {
 		if !p.Assets {

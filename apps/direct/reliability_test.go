@@ -216,8 +216,12 @@ func TestIdleDirectRetention(t *testing.T) {
 		if n.maintainSeed(fallback, 0) || n.parked || n.maintainSeed(fallback.Add(networkIdle-time.Millisecond), 0) {
 			t.Fatal("direct idle time counted against fallback")
 		}
-		if n.maintainSeed(fallback.Add(networkIdle), 0) != !host {
-			t.Fatal("only visitor should retire after full relay budget")
+		if n.maintainSeed(fallback.Add(24*time.Hour), 0) {
+			t.Fatal("healthy relay expired")
+		}
+		n.pressure.Store(true)
+		if n.maintainSeed(fallback.Add(24*time.Hour), 0) != !host {
+			t.Fatal("only visitor should yield an idle relay under pressure")
 		}
 	}
 }

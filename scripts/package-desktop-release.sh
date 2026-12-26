@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="0.34.1"
+VERSION="0.34.3"
 OUT="$ROOT/releases/linkx-v$VERSION"
 APP="${LINKX_MAC_TARGET_DIR:-$ROOT/target/easytier/desktop-aarch64-apple-darwin/aarch64-apple-darwin}/release/bundle/macos/LinkX.app"
 WIN="${LINKX_WINDOWS_TARGET_DIR:-$ROOT/target/easytier/desktop-x86_64-pc-windows-gnu/x86_64-pc-windows-gnu}/release/bundle/nsis/LinkX_${VERSION}_x64-setup.exe"

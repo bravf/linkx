@@ -44,14 +44,33 @@ func TestColdFanIn(t *testing.T) {
 	mux.Handle("/devices", db)
 	hub := fabric.NewHub(db)
 	mux.Handle("/control", hub)
-	gateway := fabric.NewGateway(fabric.LocalRegistry(keys.URL), supervisedCore(t))
+	mode := os.Getenv("LINKX_LOAD")
+	coreFactory := supervisedCore(t)
+	if mode == "saturated-retry" {
+		// Refuse the entire first room of visitor 33, including reconnects.
+		real := coreFactory
+		var mu sync.Mutex
+		rooms := map[string]int{}
+		coreFactory = func(ctx context.Context, name string) (string, func(), error) {
+			mu.Lock()
+			if rooms[name] == 0 {
+				rooms[name] = len(rooms) + 1
+			}
+			blocked := rooms[name] == 33
+			mu.Unlock()
+			if blocked {
+				return "", nil, net.ErrClosed
+			}
+			return real(ctx, name)
+		}
+	}
+	gateway := fabric.NewGateway(fabric.LocalRegistry(keys.URL), coreFactory)
 	mux.Handle("/seed", gateway)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	root := t.TempDir()
-	mode := os.Getenv("LINKX_LOAD")
 	makeClient := func(i int) *manager {
-		direct := mode == "busy" || mode == "idle-direct" || (mode == "mixed" && i%2 == 0)
+		direct := mode == "warm-direct" || mode == "busy" || mode == "idle-direct" || (mode == "mixed" && i%2 == 0)
 		m, e := loadManagerWithEngine(filepath.Join(root, fmt.Sprintf("dev%d", i)), true, &easytier.RoutedFixture{LoopbackFactory: lib, Direct: direct})
 		if e != nil {
 			t.Fatal(e)
@@ -114,6 +133,29 @@ func TestColdFanIn(t *testing.T) {
 		t.Fatalf("only %d online", n)
 	}
 	t.Logf("synced %d independent identities in %v", online, time.Since(start))
+	switch mode {
+	case "queued":
+		checkQueuedPage(t, host, visitors[0])
+		return
+	case "crowd":
+		checkWarmCrowd(t, visitors, ready)
+		return
+	case "saturated", "saturated-retry":
+		checkWarmPressure(t, host, visitors, mode == "saturated-retry")
+		return
+	case "warm", "warm-direct":
+		checkWarmDirections(t, host, visitors[:10], mode == "warm-direct")
+		return
+	case "idle", "idle-direct", "online", "busy", "mixed", "smoke":
+		count := 30
+		if mode == "idle" || mode == "idle-direct" {
+			count = 1
+		}
+		for _, v := range visitors[:count] {
+			installTestRoutes(t, v, 1)
+		}
+		awaitWarm(t, host, visitors[:count], false)
+	}
 	if mode != "" {
 		if mode == "idle" || mode == "idle-direct" {
 			checkIdleReopen(t, host, visitors[0], ready, mode == "idle-direct")

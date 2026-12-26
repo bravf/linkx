@@ -1,0 +1,399 @@
+/* Shared dialog frame and form controls */
+dialog {
+  --inset: 24px;
+  width: min(456px, 92vw);
+  padding: 0;
+  max-height: calc(100vh - 48px);
+  overscroll-behavior: contain;
+  color: #18263c;
+  border: 1px solid #dce4ef;
+  border-radius: 18px;
+  box-shadow:
+    0 18px 60px #172e5429,
+    0 3px 12px #132a4910;
+}
+dialog::backdrop {
+  background: #192e4a59;
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+dialog > .row {
+  justify-content: space-between;
+  padding: 18px var(--inset) 0;
+  align-items: flex-start;
+}
+dialog h2 {
+  min-width: 0;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 30px;
+  overflow-wrap: anywhere;
+}
+dialog > .row .icon {
+  flex: none;
+  padding: 6px;
+  margin-right: -6px;
+  color: #728097;
+}
+dialog form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: 18px var(--inset) 0;
+  margin: 0;
+}
+dialog form > small,
+dialog label small {
+  margin: 0;
+  font-weight: 400;
+}
+dialog label input + small {
+  margin-top: 5px;
+}
+dialog fieldset {
+  min-inline-size: 0;
+}
+dialog legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+dialog form > label,
+dialog legend {
+  line-height: 20px;
+  color: #304059;
+}
+dialog input:not([type="checkbox"]),
+dialog .shareEditor textarea,
+.selectTrigger {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 9px 12px;
+  min-height: 40px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  border: 1px solid #cfd9e7;
+  border-radius: 9px;
+  color: #1a273b;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+dialog .shareEditor textarea {
+  display: block;
+  min-height: 44px;
+}
+dialog input:not([type="checkbox"]):focus,
+dialog .shareEditor textarea:focus,
+.selectTrigger:focus-visible,
+.selectTrigger[aria-expanded="true"] {
+  outline: none;
+  border-color: #5282f3;
+  box-shadow: 0 0 0 3px #245eea16;
+}
+dialog .actions {
+  gap: 10px;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  padding: 15px var(--inset) 17px;
+}
+dialog form > .actions {
+  margin-inline: calc(-1 * var(--inset));
+}
+dialog .actions > button {
+  min-height: 36px;
+  padding: 8px 16px;
+}
+dialog .draftOnly {
+  order: 1;
+}
+dialog .confirmDetail {
+  margin: 14px var(--inset) 22px;
+}
+dialog > .warn {
+  margin: 0 var(--inset) 16px;
+}
+dialog .choice {
+  cursor: pointer;
+  border-radius: 7px;
+  padding: 9px 10px;
+}
+dialog .choice:hover {
+  background: #f5f8fd;
+}
+dialog .choice:has(:checked) {
+  background: #f0f5ff;
+}
+dialog .choice input {
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1.5px solid #b7c6da;
+  border-radius: 5px;
+  display: grid;
+  place-content: center;
+}
+dialog .choice input:checked {
+  background: var(--blue);
+  border-color: var(--blue);
+}
+dialog .choice input:checked::after {
+  content: "";
+  width: 8px;
+  height: 4px;
+  border-left: 2px solid white;
+  border-bottom: 2px solid white;
+  transform: translateY(-1px) rotate(-45deg);
+}
+dialog .recipient {
+  border-bottom: 0;
+  margin-bottom: 2px;
+}
+dialog .recipient > small,
+dialog .recipient > span {
+  flex: none;
+}
+dialog .shareEditor .actions {
+  margin-top: 0;
+}
+.shareAdvanced .protocol {
+  font-size: 13px;
+  font-weight: 550;
+}
+.shareAdvanced > .selectTrigger {
+  margin-top: 8px;
+}
+.deviceBlank {
+  padding: 4px 22px 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.shareList:empty {
+  display: none;
+}
+
+/* Empty, draft and editable permission states */
+.permissionEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 24px var(--inset) 32px;
+  text-align: center;
+}
+.emptyFolder {
+  width: 62px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  background: #eaf1ff;
+  color: #3267df;
+  border-radius: 17px;
+  position: relative;
+  margin-bottom: 17px;
+}
+.emptyFolder > svg {
+  width: 32px;
+  height: 32px;
+  stroke-width: 1.65;
+}
+.emptyFolder span {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  bottom: -3px;
+  right: -4px;
+  width: 24px;
+  height: 24px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--blue);
+  color: #fff;
+}
+.emptyFolder span svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.3;
+}
+.permissionEmpty h3 {
+  font-size: 16px;
+}
+.permissionEmpty p {
+  margin: 7px 0 21px;
+}
+.permissionEmpty .primary {
+  padding: 10px 20px;
+}
+dialog:has(.permissionForm) {
+  width: min(504px, 92vw);
+}
+dialog .permissionForm {
+  gap: 12px;
+  padding-top: 14px;
+}
+.permissionHeading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.permissionHeading span,
+.permissionHint {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.permissionHeading .text {
+  padding: 2px 0;
+}
+.permissionHeading {
+  min-height: 34px;
+}
+.copyPermissions {
+  margin-left: auto;
+}
+.copyPermissions .selectTrigger {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.copyPermissions .selectTrigger .placeholder {
+  color: #345692;
+}
+.selectMenu [role="option"] > svg:first-child {
+  color: #627692;
+  width: 18px;
+  height: 18px;
+}
+dialog .recipient b {
+  font-weight: 500;
+}
+.permissionList {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 4px;
+  max-height: min(310px, 36vh);
+  overscroll-behavior: contain;
+}
+.permissionList .choice {
+  gap: 12px;
+  min-height: 57px;
+}
+.permissionList .choice + .choice {
+  margin-top: 2px;
+}
+.permissionList b {
+  font-weight: 550;
+  font-size: 14px;
+}
+.permissionList .choice small {
+  margin: 3px 0 0;
+  line-height: 17px;
+  font-size: 12px;
+}
+.ruleState {
+  flex: none;
+  color: #556982;
+  font-size: 12px;
+  background: #e8edf5;
+  border-radius: 5px;
+  padding: 3px 7px;
+}
+.permissionHint {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  line-height: 20px;
+  padding-bottom: 3px;
+}
+.removeHint {
+  color: #a34332;
+}
+
+/* The menu lives in the same top layer as the dialog. */
+.selectTrigger {
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  text-align: left;
+}
+.selectTrigger > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.selectTrigger .placeholder {
+  color: #52647e;
+  font-size: 13px;
+}
+.selectTrigger svg {
+  color: #637896;
+  transition: transform 0.15s;
+}
+.selectTrigger[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+  color: var(--blue);
+}
+.selectTrigger:not(:disabled):hover {
+  background: #fff;
+  border-color: #86a8f6;
+  color: inherit;
+}
+.protocol .selectTrigger {
+  width: auto;
+  min-width: 112px;
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.selectMenu {
+  position: fixed;
+  z-index: 20;
+  padding: 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: 232px;
+  background: white;
+  border: 1px solid #dbe3ef;
+  border-radius: 12px;
+  box-shadow:
+    0 10px 30px #19355c22,
+    0 2px 6px #19355c0a;
+}
+.selectMenu [role="option"] {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  cursor: pointer;
+  color: #243651;
+  padding: 9px 11px;
+  border-radius: 7px;
+  font-size: 13.5px;
+  line-height: 19px;
+}
+.selectMenu small {
+  font-size: 12px;
+  line-height: 17px;
+  margin: 2px 0 0;
+}
+.selectMenu .highlight {
+  background: #edf3ff;
+}
+.selectMenu [aria-selected="true"] {
+  color: var(--blue);
+  font-weight: 550;
+}
+@media (max-height: 665px) {
+  dialog {
+    --inset: 21px;
+    max-height: calc(100vh - 28px);
+  }
+  dialog form {
+    gap: 12px;
+  }
+  dialog .actions {
+    padding-block: 12px;
+  }
+}

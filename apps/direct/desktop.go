@@ -56,7 +56,6 @@ type rule struct {
 	Index   int      `json:"index"`
 }
 type record struct {
-	Recent string `json:"recent,omitempty"`
 	At     int64  `json:"at"`
 	Device string `json:"device"`
 	Event  string `json:"event"`
@@ -378,7 +377,7 @@ func (m *manager) view() overview {
 
 					pv.Transport, pv.Latency = l.demandStatus()
 
-					pv.Control = "加密同步 · 按需组网"
+					pv.Control = "加密同步 · 自动组网"
 					if report.Frozen {
 						pv.Control = "同步中断 · 已暂停新访问"
 					}

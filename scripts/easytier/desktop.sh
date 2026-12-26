@@ -14,6 +14,12 @@ dir="$root/target/easytier/$target"
 for item in "$file" EasyTier-LICENSE.txt GPL-3.0.txt NOTICE.txt LinkX-EasyTier.patch;do test -s "$dir/$item";done
 export LINKX_ET_SHA="$(shasum -a 256 "$dir/$file" | cut -d' ' -f1)"
 export CARGO_TARGET_DIR="$root/target/easytier/desktop-$target"
+# Tauri preserves the read-only mode of a bundled Go license. Allow
+# replacement of the previous build's copy on incremental builds.
+license="$CARGO_TARGET_DIR/$target/release/quic-go-LICENSE.txt"
+if [[ -f "$license" && ! -L "$license" && ! -w "$license" ]]; then
+  chmod u+w "$license"
+fi
 cd apps/desktop
 config="$(python3 - "$dir" "$file" <<'PY'
 import json,sys,pathlib

@@ -158,15 +158,27 @@ func TestVersionPair(t *testing.T) {
 	m.mu.Lock()
 	l := m.links[peer]
 	version := l.peerVersion
-	tcp := l.inbound != nil && l.outbound != nil
-	if tcp {
-		_, a := any(l.inbound.mux).(*yamux.Session)
-		_, b := any(l.outbound.mux).(*yamux.Session)
-		tcp = a && b
+	want := "tcp"
+	if os.Getenv("LINKX_VERSION_QUIC") == "1" {
+		want = "quic"
 	}
+	transport := func(n *demandNetwork) string {
+		if n == nil || n.mux == nil {
+			return "missing"
+		}
+		switch any(n.mux).(type) {
+		case *yamux.Session:
+			return "tcp"
+		case interface{ RTT() time.Duration }:
+			return "quic"
+		default:
+			return "unknown"
+		}
+	}
+	in, out := transport(l.inbound), transport(l.outbound)
 	m.mu.Unlock()
-	if !tcp || version == clientVersion {
-		t.Fatal("missing mixed-version TCP pair", version)
+	if in != want || out != want || version == clientVersion {
+		t.Fatal("unexpected mixed-version transport", version, in, out, want)
 	}
 	if child {
 		fmt.Fprintln(output, "checked")
@@ -182,6 +194,6 @@ func TestVersionPair(t *testing.T) {
 			t.Log(scan.Text())
 		}
 		check(cmd.Wait())
-		t.Logf("%s and %s: approved, bidirectional TCP, bodies verified", clientVersion, version)
+		t.Logf("%s and %s: approved, bidirectional %s, bodies verified", clientVersion, version, want)
 	}
 }

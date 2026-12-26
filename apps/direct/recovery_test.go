@@ -116,10 +116,10 @@ func TestPrewarmRequiresCurrentRoute(t *testing.T) {
 	n := &network{m: m, ready: true}
 	m.network = n
 	now := time.Now()
-	m.logs = []record{{At: now.Unix(), Recent: recentTag(l.peerID, s.ID)}}
+
 	n.prewarm(now)
 	n.active = routeTable{{link: l, svc: s}}
-	n.prewarm(now.Add(25 * time.Hour))
+
 	m.cfg.Peers[0].NoAccess = true
 	n.prewarm(now)
 	m.cfg.Peers[0].NoAccess = false
@@ -136,7 +136,7 @@ func TestPrewarmRequiresCurrentRoute(t *testing.T) {
 	l.outbound.retire(false)
 	n.prewarm(now)
 	if l.outbound != nil {
-		t.Fatal("looped after idle release")
+		t.Fatal("retried immediately")
 	}
 }
 

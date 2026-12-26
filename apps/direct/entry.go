@@ -82,6 +82,30 @@ func (n *network) pruneEntries() {
 		}
 	}
 }
+
+// An installed DNS zone may be shared by overlapping grants. Use the
+// first owner of the whole suffix for this protocol and port.
+func (n *network) wildcardStatus(o route) (string, string) {
+	if slices.Contains(n.activeZones, o.svc.Domain) {
+		for _, p := range n.m.cfg.Peers {
+			if p.ID == o.link.peerID {
+				break
+			}
+			for _, other := range n.origins {
+				if other.link.peerID == p.ID && other.svc.wildcard() && other.svc.Protocol == o.svc.Protocol && other.svc.Port == o.svc.Port &&
+					strings.HasSuffix(o.svc.Domain, strings.TrimPrefix(other.svc.Domain, "*")) && n.m.receiving(other.link, other.svc) {
+					return "conflict", p.Name
+				}
+			}
+		}
+		return "ready", ""
+	}
+	if slices.Contains(n.failedZones, o.svc.Domain) {
+		return "failed", ""
+	}
+	return "starting", ""
+}
+
 func (m *manager) describeResource(l *link, r *resource, desired routeTable) {
 	if n := m.network; n != nil && n.ready && m.receiving(l, r.service) {
 		key := entryKey{l.peerID, r.ID}
@@ -106,29 +130,7 @@ func (m *manager) describeResource(l *link, r *resource, desired routeTable) {
 		}
 		if o, ok := n.origins[entryKey{l.peerID, r.ID}]; ok && o.link == l && o.svc == r.service {
 			if o.svc.wildcard() {
-				r.Original = "starting"
-				if slices.Contains(n.activeZones, o.svc.Domain) {
-					r.Original = "ready"
-					// Zone installation is shared. Only the first matching source
-					// for the same protocol and port can own the whole suffix.
-					for _, p := range m.cfg.Peers {
-						if p.ID == l.peerID {
-							break
-						}
-						for _, other := range n.origins {
-							if other.link.peerID != p.ID || !other.svc.wildcard() || other.svc.Protocol != o.svc.Protocol || other.svc.Port != o.svc.Port || !m.receiving(other.link, other.svc) {
-								continue
-							}
-							if strings.HasSuffix(o.svc.Domain, strings.TrimPrefix(other.svc.Domain, "*")) {
-								r.Original = "conflict"
-								r.Source = p.Name
-								return
-							}
-						}
-					}
-				} else if slices.Contains(n.failedZones, o.svc.Domain) {
-					r.Original = "failed"
-				}
+				r.Original, r.Source = n.wildcardStatus(o)
 				return
 			}
 			o.scope.BeforeLocal = n.m.peer(l.peerID) < n.m.cfg.LocalRank && o.scope.Name == ""

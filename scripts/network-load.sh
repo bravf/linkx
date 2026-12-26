@@ -3,12 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-}" in
- smoke|cycles) timeout=3m ;;
- idle|idle-direct) timeout=10m ;;
+ warm|warm-direct|queued|crowd|saturated|saturated-retry|smoke|cycles) timeout=4m ;;
+ idle|idle-direct) timeout=42m ;;
  busy) timeout=35m ;;
  online) timeout=65m ;;
  mixed) timeout=25h ;;
- *) echo "usage: $0 smoke|cycles|idle|idle-direct|busy|online|mixed" >&2; exit 2 ;;
+ *) echo "usage: $0 warm|warm-direct|queued|crowd|saturated|saturated-retry|smoke|cycles|idle|idle-direct|busy|online|mixed" >&2; exit 2 ;;
 esac
 export LINKX_TEST_CORE="${LINKX_TEST_CORE:-$PWD/target/031/core-macos}"
 export LINKX_TEST_ET_LIBRARY="${LINKX_TEST_ET_LIBRARY:-$PWD/target/easytier/aarch64-apple-darwin/libeasytier_ffi.dylib}"

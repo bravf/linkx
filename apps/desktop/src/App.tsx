@@ -58,7 +58,9 @@ import {
   type Remote,
   type Status,
 } from "./received";
+import { Select } from "./Select";
 import "./App.css";
+import "./Dialogs.css";
 
 type Device = {
   number?: string;
@@ -693,9 +695,12 @@ function Editor({
           </label>
         )}
         <fieldset>
-          <legend>共享给{peers.length ? " · " + peers.length : ""}</legend>
+          <legend>
+            {devices.length ? "共享给" : "保存为草稿"}
+            {peers.length ? " · " + peers.length : ""}
+          </legend>
           {!devices.length && (
-            <small>可以先保存为草稿，配对后再选择设备。</small>
+            <small>还没有配对设备。可先保存草稿，配对后再选择设备。</small>
           )}
           {devices.map((p) => (
             <label key={p.id} className="choice recipient">
@@ -704,10 +709,16 @@ function Editor({
                 checked={peers.includes(p.id)}
                 onChange={() => setPeers(toggleValue(peers, p.id))}
               />
-              {p.name}
+              <b className="grow">{p.name}</b>
               {p.number && <span>{deviceNumber(p.number)}</span>}
               <small className={p.status === "online" ? "present" : ""}>
-                {p.status === "online" ? "在线" : "离线"}
+                {p.paused
+                  ? "已暂停"
+                  : p.status === "online"
+                    ? "在线"
+                    : p.status === "connecting"
+                      ? "连接中"
+                      : "离线"}
               </small>
             </label>
           ))}
@@ -754,20 +765,21 @@ function Editor({
             ) : (
               <>
                 {!["localhost", "127.0.0.1", "::1"].includes(one.ip) && (
-                  <label className="row">
+                  <div className="row protocol">
                     <span className="grow">网络协议</span>
-                    <select
-                      aria-label="网络协议"
+                    <Select
+                      label="网络协议"
                       value={one.protocol}
-                      onChange={(e) =>
-                        update({ protocol: e.target.value as Protocol })
+                      onChange={(value) =>
+                        update({ protocol: value as Protocol })
                       }
-                    >
-                      <option value="">TCP</option>
-                      <option value="udp">UDP</option>
-                      <option value="both">TCP + UDP</option>
-                    </select>
-                  </label>
+                      options={[
+                        { value: "", label: "TCP" },
+                        { value: "udp", label: "UDP" },
+                        { value: "both", label: "TCP + UDP" },
+                      ]}
+                    />
+                  </div>
                 )}
                 {one.kind === "host" && (
                   <small>
@@ -791,18 +803,17 @@ function Editor({
                       按域名解析固定地址
                     </button>
                     {answers.length > 0 && (
-                      <select
-                        aria-label="授权地址"
+                      <Select
+                        label="授权地址"
                         value={options.pin ?? ""}
-                        onChange={(e) =>
-                          update({ pin: e.target.value || undefined })
+                        onChange={(value) =>
+                          update({ pin: value || undefined })
                         }
-                      >
-                        <option value="">跟随域名解析</option>
-                        {answers.map((a) => (
-                          <option key={a}>{a}</option>
-                        ))}
-                      </select>
+                        options={[
+                          { value: "", label: "跟随域名解析" },
+                          ...answers.map((a) => ({ value: a, label: a })),
+                        ]}
+                      />
                     )}
                     <small>
                       {notice || "固定到 IP 后，域名换址需要重新解析。"}
@@ -826,7 +837,7 @@ function Editor({
           {!rule?.peers.length && (
             <button
               type="button"
-              className="text"
+              className={devices.length ? "text" : "primary draftOnly"}
               disabled={invalid}
               onClick={() => save(true)}
             >
@@ -836,15 +847,17 @@ function Editor({
           <button type="button" onClick={close} disabled={working}>
             取消
           </button>
-          <button className="primary" disabled={invalid || !peers.length}>
-            {working
-              ? "正在保存…"
-              : rule?.id
-                ? "保存修改"
-                : batch
-                  ? "共享 " + items.length + " 项"
-                  : "确认共享"}
-          </button>
+          {!!devices.length && (
+            <button className="primary" disabled={invalid || !peers.length}>
+              {working
+                ? "正在保存…"
+                : rule?.id
+                  ? "保存修改"
+                  : batch
+                    ? "共享 " + items.length + " 项"
+                    : "确认共享"}
+            </button>
+          )}
         </div>
       </form>
     </Modal>
@@ -858,26 +871,97 @@ function Permissions({
   data,
   run,
   close,
+  create,
+  drafts,
 }: {
   peer: Peer;
   data: State;
   run: Call;
   close: () => void;
+  create: () => void;
+  drafts: () => void;
 }) {
-  const original = data.rules
-    .filter((r) => r.peers.includes(peer.id))
-    .map((r) => r.id);
+  const [original] = useState(() =>
+    data.rules.filter((r) => r.peers.includes(peer.id)).map((r) => r.id),
+  );
   const [selection, select] = useState(original);
   const [stamp] = useState(data.stamp);
-  const [source, setSource] = useState("");
   const [saving, setSaving] = useState(false);
   const removed = original.filter((id) => !selection.includes(id)).length;
   const added = selection.filter((id) => !original.includes(id)).length;
+  const rules = data.rules.filter((r) => r.peers.length);
+  const title = "共享给 " + peer.name;
+  const hasDrafts = data.rules.length > 0;
+  if (stamp !== data.stamp || !data.peers.some((p) => p.id === peer.id)) {
+    return (
+      <Modal title={title} close={close}>
+        <p className="confirmDetail" role="alert">
+          设备或共享列表已更新，请重新打开并核对权限。
+        </p>
+        <div className="actions">
+          <button onClick={close}>关闭</button>
+        </div>
+      </Modal>
+    );
+  }
+  if (!rules.length) {
+    return (
+      <Modal title={title} close={close}>
+        <div className="permissionEmpty">
+          <div className="emptyFolder" aria-hidden="true">
+            <FolderOpen />
+            <span>{hasDrafts ? <Pencil /> : <Plus />}</span>
+          </div>
+          <h3>{hasDrafts ? "共享还在草稿中" : "还没有共享服务"}</h3>
+          <p>
+            {hasDrafts
+              ? "打开草稿，选择允许访问的设备并确认共享。"
+              : "添加网址、IP 或网段，再选择允许访问的设备。"}
+          </p>
+          <button className="primary" onClick={hasDrafts ? drafts : create}>
+            {hasDrafts ? (
+              <>
+                查看草稿 <ArrowRight />
+              </>
+            ) : (
+              <>
+                <Plus />
+                添加共享
+              </>
+            )}
+          </button>
+        </div>
+      </Modal>
+    );
+  }
+  const sources = data.peers
+    .filter((p) => p.id !== peer.id)
+    .flatMap((p) => {
+      const count = rules.filter(
+        (r) => r.peers.includes(p.id) && !selection.includes(r.id),
+      ).length;
+      return count
+        ? [
+            {
+              value: p.id,
+              label: p.name,
+              detail:
+                (p.number ? deviceNumber(p.number) + " · " : "") +
+                "可补充 " +
+                count +
+                " 项",
+            },
+          ]
+        : [];
+    });
+  const dirty = !!(added || removed);
   return (
-    <Modal title={"共享给 " + peer.name} close={close}>
+    <Modal title={title} close={saving ? undefined : close}>
       <form
+        className="permissionForm"
         onSubmit={async (e) => {
           e.preventDefault();
+          if (saving || !dirty) return;
           setSaving(true);
           if (
             await run({ action: "permissions", id: peer.id, stamp, selection })
@@ -886,81 +970,91 @@ function Permissions({
           setSaving(false);
         }}
       >
-        <small>
-          勾选这台设备可以访问的共享。取消勾选后，保存时会断开对应访问。
-        </small>
-        {data.peers.length > 1 && (
-          <label>
-            从其他设备复制权限
-            <select
-              aria-label="从其他设备复制权限"
-              value={source}
-              onChange={(e) => {
-                const id = e.target.value;
-                setSource(id);
-                select(
-                  id
-                    ? Array.from(
-                        new Set([
-                          ...selection,
-                          ...data.rules
-                            .filter((r) => r.peers.includes(id))
-                            .map((r) => r.id),
-                        ]),
-                      )
-                    : original,
-                );
-              }}
+        <div className="permissionHeading">
+          <strong>共享服务</strong>
+          <span>
+            已选 {selection.length} / {rules.length}
+          </span>
+          {dirty && (
+            <button
+              type="button"
+              className="text"
+              disabled={saving}
+              onClick={() => select(original)}
             >
-              <option value="">恢复原选择</option>
-              {data.peers
-                .filter((p) => p.id !== peer.id)
-                .map((p) => (
-                  <option value={p.id} key={p.id}>
-                    {p.name} {p.number && deviceNumber(p.number)}
-                  </option>
-                ))}
-            </select>
-            <small>仅补充缺少的权限，保存后生效。</small>
-          </label>
-        )}
-        <fieldset className="permissionList">
-          {data.rules.map((r) => (
+              还原
+            </button>
+          )}
+          {!!sources.length && (
+            <div className="copyPermissions">
+              <Select
+                label="从其他设备复制权限"
+                value=""
+                disabled={saving}
+                placeholder="从其他设备补充"
+                options={sources}
+                onChange={(id) =>
+                  select([
+                    ...selection,
+                    ...rules
+                      .filter(
+                        (r) =>
+                          r.peers.includes(id) && !selection.includes(r.id),
+                      )
+                      .map((r) => r.id),
+                  ])
+                }
+              />
+            </div>
+          )}
+        </div>
+        <fieldset
+          className="permissionList"
+          aria-label="共享服务"
+          disabled={saving}
+        >
+          {rules.map((r) => (
             <label className="choice" key={r.id}>
               <input
                 type="checkbox"
-                disabled={!r.peers.length}
                 checked={selection.includes(r.id)}
                 onChange={() => select(toggleValue(selection, r.id))}
               />
-              <span>
-                {r.name}
-                {!r.peers.length
-                  ? " · 草稿，请先编辑"
-                  : !r.enabled
-                    ? " · 已停用"
-                    : ""}
+              <span className="grow">
+                <b>{r.name}</b>
                 <small>{describe(r)}</small>
               </span>
+              {!r.enabled ? (
+                <span className="ruleState">已停用</span>
+              ) : (
+                !r.available && <span className="ruleState">需检查</span>
+              )}
             </label>
           ))}
-          {!data.rules.length && <small>请先在「我的共享」添加服务。</small>}
         </fieldset>
-        <small>
-          新增 {added} 项 · 移除 {removed} 项 · 已选 {selection.length} 项
-        </small>
-        {stamp !== data.stamp && (
-          <small role="alert">共享已变更，请重新打开。</small>
-        )}
+        <div className="permissionHint" aria-live="polite">
+          {dirty ? (
+            <span>
+              {[
+                added ? "新增 " + added + " 项" : "",
+                removed ? "移除 " + removed + " 项" : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+          ) : (
+            "勾选允许访问的服务，保存后生效。"
+          )}
+          {!!removed && (
+            <span className="removeHint">保存后将断开被移除的访问。</span>
+          )}
+        </div>
         <div className="actions">
-          <button type="button" onClick={close}>
+          <button type="button" onClick={close} disabled={saving}>
             取消
           </button>
-          <button
-            className="primary"
-            disabled={saving || stamp !== data.stamp || !(added + removed)}
-          >
-            保存修改
+          <button className="primary" disabled={saving || !dirty}>
+            {saving ? "正在保存…" : "保存修改"}
           </button>
         </div>
       </form>
@@ -1266,14 +1360,8 @@ function ServiceDetails({
           {canOpen && (
             <div className="row protocol">
               <small className="grow">浏览器打开方式</small>
-              <select
-                aria-label="网页协议"
-                value={scheme}
-                onChange={(e) => setHttps(e.target.value === "https")}
-              >
-                <option value="http">HTTP</option>
-                <option value="https">HTTPS</option>
-              </select>
+              <Select label="网页协议" value={scheme} onChange={value => setHttps(value === "https")}
+                options={[{value:"http", label:"HTTP"}, {value:"https", label:"HTTPS"}]} />
             </div>
           )}
           <div className="row tools">
@@ -2149,6 +2237,12 @@ export default function App() {
                       {p.note && <p className="note">{p.note}</p>}
                     </>
                   )}
+                  {p && detail && !items.length && (
+                    <div className="deviceBlank">
+                      {term ? "没有匹配的服务，请尝试其他名称或地址。" :
+                        p.status === "online" ? "对方还没有共享服务给你。" : "设备上线后可查看对方共享的服务。"}
+                    </div>
+                  )}
                   {p &&
                     open &&
                     preview.map((group) => (
@@ -2184,6 +2278,7 @@ export default function App() {
                   <span>查看用量</span>
                 </summary>
                 <small>按最近 10 秒有数据传输的设备计数，上传为近 5 秒平均值。</small>
+                {!visitors.length && <small>当前没有设备在使用共享服务。</small>}
                 {visitors.map(p => (
                   <div className="row" key={p.id}>
                     <b className="grow">{p.name}</b>
@@ -2352,13 +2447,15 @@ export default function App() {
           </>
         )}
         {page === 2 && <>
-          <div className="shareFilters" aria-label="访问方向">
+          {!!logs.length && <div className="shareFilters" aria-label="访问方向">
             {["全部", "我访问的", "访问我的"].map((title, i) =>
               <button key={title} aria-pressed={i === logFilter}
                 onClick={() => setLogFilter(i)}>{title}</button>)}
-          </div>
+          </div>}
           {filteredLogs.length ? activity(200)
-            : empty("暂无记录", "建立连接或访问服务后，活动会显示在这里。")}
+            : logFilter && logs.length
+              ? empty(logFilter === 1 ? "还没有访问其他设备的记录" : "还没有其他设备访问你的记录", "选择「全部」查看其他活动。")
+              : empty("暂无记录", "建立连接或访问服务后，活动会显示在这里。")}
         </>}
         {page === 3 && (
           <>
@@ -2448,7 +2545,9 @@ export default function App() {
           data={data}
           peer={permissions}
           run={run}
-          close={() => setPermissions(undefined)}
+          close={() => { setPermissions(undefined); fail(""); }}
+          create={() => { setPermissions(undefined); fail(""); addShare(); }}
+          drafts={() => { setPermissions(undefined); go(1); setShareFilter(3); }}
         />
       )}
       {edit !== undefined && (
@@ -2457,7 +2556,7 @@ export default function App() {
           stamp={data.stamp}
           devices={peers}
           run={run}
-          close={() => setEdit(undefined)}
+          close={() => { setEdit(undefined); fail(""); }}
         />
       )}
       {rename && (
@@ -2478,14 +2577,21 @@ export default function App() {
                 setRename(undefined);
             }}
           >
-            <input
-              aria-label="设备名称"
-              maxLength={48}
-              required
-              value={rename.name}
-              onChange={(e) => setRename({ ...rename, name: e.target.value })}
-            />
-            <button className="primary">保存</button>
+            <label>
+              {rename.id === self.id ? "设备名称" : "设备备注"}
+              <input
+                autoFocus
+                aria-label={rename.id === self.id ? "设备名称" : "设备备注"}
+                maxLength={48}
+                required
+                value={rename.name}
+                onChange={(e) => setRename({ ...rename, name: e.target.value })}
+              />
+            </label>
+            <div className="actions">
+              <button type="button" onClick={() => setRename(undefined)}>取消</button>
+              <button className="primary" disabled={!rename.name.trim()}>保存</button>
+            </div>
           </form>
         </Modal>
       )}

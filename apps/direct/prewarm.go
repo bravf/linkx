@@ -1,58 +1,82 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"strconv"
 	"time"
 )
 
-// Local journal hint only. Never use names, addresses or prior authorization
-// for admission. A changed pairing or service must match the current routes.
-func recentTag(peer, service string) string {
-	sum := sha256.Sum256([]byte(peer + "/" + service))
-	return hex.EncodeToString(sum[:16])
+// Owned by the authenticated control link. The helper's regular route
+// acknowledgement drives both initial admission and the single retry.
+type prewarmState struct {
+	attempts int
+	retryAt  time.Time
+	yielded  bool
 }
 
-// Called with manager.mu held after the helper acknowledges the selected
-// routes. At most one speculative network, once per control session. No
-// application stream, target connection, health check or activity is created.
-func (n *network) prewarm(now time.Time) {
-	m := n.m
-	if m.stopped || m.network != n || !n.ready || m.cfg.RemoteOff || len(m.joinSlots) > 0 {
-		return
-	}
-	var recent string
-	for _, r := range m.logs {
-		if r.Recent == "" {
-			continue
-		}
-		if r.At > now.Unix() || now.Unix()-r.At > 86400 {
-			return
-		}
-		recent = r.Recent
-		break
-	}
-	if recent == "" {
-		return
-	}
-	for _, l := range m.links {
-		if l.outbound != nil {
-			return
-		}
+// Use the same effective routes, installed listeners and DNS ownership as
+// real access. Never open a service or generate a DNS query to warm a path.
+func (n *network) warmService(l *link, only string) (service, bool) {
+	if n == nil || !n.ready || n.m.network != n || n.m.cfg.RemoteOff {
+		return service{}, false
 	}
 	for _, r := range n.active {
-		l, s := r.link, r.svc
-		if l == nil || l.warmTried || l.sessionKeys == nil || recentTag(l.peerID, s.ID) != recent || !m.receiving(l, s) || !l.canUse(s.ID, s.Generation) {
+		if r.link == l && (only == "" || only == r.svc.ID) && n.m.receiving(l, r.svc) {
+			return r.svc, true
+		}
+	}
+	for _, s := range l.remote {
+		if only != "" && only != s.ID {
 			continue
 		}
-		d, e := l.requestNetwork(s.ID, s.Generation)
-		if e != nil {
-			return
+		k := entryKey{l.peerID, s.ID}
+		if e := n.entries[k]; e != nil && e.l == l && e.svc == s && n.m.receiving(l, s) {
+			return s, true
+		}
+		if o, ok := n.origins[k]; ok && o.link == l && o.svc == s && s.wildcard() && n.m.receiving(l, s) {
+			if state, _ := n.wildcardStatus(o); state == "ready" {
+				return s, true
+			}
+		}
+	}
+	return service{}, false
+}
+
+// Called under manager.mu after the helper confirms the current routes.
+// Admission still uses the same directional slots as an on-demand visit.
+func (n *network) prewarm(now time.Time) {
+	m := n.m
+	if m.stopped || m.network != n || !n.ready || m.cfg.RemoteOff {
+		return
+	}
+	for _, p := range m.cfg.Peers {
+		l := m.links[p.ID]
+		if l == nil || l.sessionKeys == nil || !l.admitting(now) || l.ctx.Err() != nil {
+			continue
+		}
+		s, ok := n.warmService(l, "")
+		d := l.outbound
+		if !ok {
+			if d != nil && d.refs == 0 && (d.mux == nil || d.mux.NumStreams() == 0) {
+				d.retire(true)
+			}
+			if !l.prewarm.yielded {
+				l.prewarm = prewarmState{}
+			}
+			continue
+		}
+		w := &l.prewarm
+		if d != nil || w.yielded || w.attempts >= 2 || now.Before(w.retryAt) || !l.canUse(s.ID, s.Generation) {
+			continue
+		}
+		w.attempts++
+		d, err := l.requestNetwork(s.ID, s.Generation)
+		if err != nil {
+			w.retryAt = now.Add(15 * time.Second)
+			continue
 		}
 		d.warm = true
-		m.log(l.name(), "正在提前准备最近使用的网络")
-		// A silent peer must not leave the speculative request stuck.
+		m.log(l.name(), "正在提前准备服务网络")
+		// Bound the wait even when the peer never replies to wake-v1.
 		time.AfterFunc(admissionWait+networkSetup, func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -60,7 +84,6 @@ func (n *network) prewarm(now time.Time) {
 				d.retire(true)
 			}
 		})
-		return
 	}
 }
 
@@ -70,6 +93,7 @@ func (l *link) requestNetwork(id string, gen uint64) (*demandNetwork, error) {
 		return nil, e
 	}
 	n := l.newDemand(false, request)
+	n.serviceID, n.generation = id, gen
 	l.send(message{Kind: "wake-v1", QUIC: true, ID: request, Key: id, Name: strconv.FormatUint(gen, 10)})
 	return n, nil
 }

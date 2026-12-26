@@ -38,8 +38,11 @@ func init() {
 	}
 }
 func loadRequest(m *manager, bulk bool) (time.Duration, string, error) {
+	return loadFrom(m, 0, bulk)
+}
+func loadFrom(m *manager, index int, bulk bool) (time.Duration, string, error) {
 	m.mu.Lock()
-	l := m.links[m.cfg.Peers[0].ID]
+	l := m.links[m.cfg.Peers[index].ID]
 	if l == nil || !l.admitting(time.Now()) || len(l.remote) != 1 || !l.reserve() {
 		m.mu.Unlock()
 		return 0, "", net.ErrClosed
@@ -191,7 +194,21 @@ func soak(t *testing.T, mode string, host *manager, visitors []*manager, ready f
 	if mode == "online" && duration >= time.Hour {
 		// Go through a new, mutually authenticated business handshake after
 		// the original certificates have expired, using the existing pairing.
+		// The first 30 directions were prewarmed. Check both reuse and
+		// fresh admission with the renewed certificate.
+		for _, v := range visitors[:30] {
+			v.mu.Lock()
+			l := v.links[v.cfg.Peers[0].ID]
+			ok := l != nil && l.outbound != nil && l.outbound.mux != nil && l.perf.networks.Load() == 1 && l.perf.recovered.Load() == 0
+			v.mu.Unlock()
+			if !ok {
+				t.Error("warm session lost during hour online")
+			}
+		}
 		if _, _, err := loadRequest(visitors[0], false); err != nil {
+			t.Error("warm visit after renewal", err)
+		}
+		if _, _, err := loadRequest(visitors[30], false); err != nil {
 			t.Error("first access after certificate renewal", err)
 		} else {
 			t.Log("verified service response after an hour online")
@@ -279,8 +296,7 @@ func cycleOnline(t *testing.T, host *manager, visitors []*manager, ready func() 
 	}
 }
 
-// Wait out the production idle budget. A direct visit must reuse the original
-// network and QUIC session, while a relay visit must create a new network.
+// Check both the native network and QUIC session throughout true inactivity.
 func checkIdleReopen(t *testing.T, host, visitor *manager, ready func() int, direct bool) {
 	t.Helper()
 	inspect := func(m *manager, peer string, shared bool) (*link, *demandNetwork, string) {
@@ -313,80 +329,55 @@ func checkIdleReopen(t *testing.T, host, visitor *manager, ready func() int, dir
 	if proto != "quic" || other != "quic" {
 		t.Fatal("missing QUIC", proto, other)
 	}
+	expected := "relay"
 	if direct {
-		confirmed := func(m *manager, n *demandNetwork) bool {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			return n.current() && n.route() == "direct" && time.Since(n.peerDirect) <= 12*time.Second && n.refs == 0 && n.mux != nil && n.mux.NumStreams() == 0
-		}
-		deadline := time.Now().Add(30 * time.Second)
-		for !confirmed(visitor, out) || !confirmed(host, in) {
-			if time.Now().After(deadline) {
-				t.Fatal("no idle direct path confirmed by both endpoints")
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
-		visitor.mu.Lock()
-		session := out.mux
-		visitor.mu.Unlock()
-		start := time.Now()
-		t.Log("both endpoints confirmed an idle direct path")
-		for time.Since(start) < networkIdle+10*time.Second {
-			time.Sleep(time.Second)
-			if !confirmed(visitor, out) || !confirmed(host, in) || ready() != 100 {
-				t.Fatal("lost idle direct path or control after", time.Since(start))
-			}
-		}
-		elapsed, route, err := loadRequest(visitor, true)
-		if err != nil || route != "direct" {
-			t.Fatal("direct revisit", route, err)
-		}
-		current, next, _ := inspect(visitor, hID, false)
-		remote, accepted, _ := inspect(host, vID, true)
-		visitor.mu.Lock()
-		sameSession := out.mux == session
-		visitor.mu.Unlock()
-		if current != a || remote != b || next != out || accepted != in || !sameSession {
-			t.Fatal("direct revisit rebuilt the network or service session")
-		}
-		t.Logf("reused original QUIC session after %v, bulk body checked, first byte %v", time.Since(start), elapsed)
-		return
+		expected = "direct"
 	}
-	start := time.Now()
-	// The first response can arrive before the first native route sample.
-	for out.route() != "relay" || in.route() != "relay" {
-		if time.Since(start) > 30*time.Second {
-			t.Fatal("expected relay on both endpoints", out.route(), in.route())
+	confirmed := func(m *manager, n *demandNetwork) serviceSession {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if n.current() && n.route() == expected && (!direct || time.Since(n.peerDirect) <= 12*time.Second) &&
+			n.refs == 0 && n.mux != nil && n.mux.NumStreams() == 0 {
+			return n.mux
+		}
+		return nil
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for confirmed(visitor, out) == nil || confirmed(host, in) == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("idle route not confirmed", expected)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	t.Log("both endpoints observed relay")
-	for {
-		time.Sleep(time.Second)
-		current, c, _ := inspect(visitor, hID, false)
-		remote, d, _ := inspect(host, vID, true)
-		if current != a || remote != b || ready() != 100 {
-			t.Fatal("control session changed")
+	left, right := confirmed(visitor, out), confirmed(host, in)
+	if left == nil || right == nil {
+		t.Fatal("path changed before idle")
+	}
+	for _, mins := range []int{6, 30} {
+		start := time.Now()
+		t.Logf("idle %s for %d minutes, no application streams", expected, mins)
+		for time.Since(start) < time.Duration(mins)*time.Minute+time.Second {
+			time.Sleep(time.Second)
+			if confirmed(visitor, out) != left || confirmed(host, in) != right || ready() != 100 {
+				t.Fatal("lost network, session or control during idle", expected, time.Since(start))
+			}
 		}
-		if c == nil && d == nil {
-			break
+		elapsed, route, err := loadRequest(visitor, true)
+		current, next, _ := inspect(visitor, hID, false)
+		remote, accepted, _ := inspect(host, vID, true)
+		if err != nil || route != expected || current != a || remote != b || next != out || accepted != in {
+			t.Fatal("revisit failed or rebuilt network", route, err)
 		}
-		if time.Since(start) > networkIdle+30*time.Second {
-			t.Fatal("network leaked")
+		deadline = time.Now().Add(5 * time.Second)
+		for confirmed(visitor, out) != left || confirmed(host, in) != right {
+			if time.Now().After(deadline) {
+				t.Fatal("changed QUIC session or leaked stream")
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Logf("reused original %s QUIC session after %v; 256 KiB verified, first byte %v", expected, time.Since(start), elapsed)
+		if os.Getenv("LINKX_IDLE_SHORT") == "1" {
+			return
 		}
 	}
-	if time.Since(start) < networkIdle-2*time.Second || out.ctx.Err() == nil || in.ctx.Err() == nil {
-		t.Fatal("premature or incomplete retirement")
-	}
-	t.Log("both sides released the idle network after", time.Since(start))
-	elapsed, _, err := loadRequest(visitor, true)
-	if err != nil {
-		t.Fatal("reopen", err)
-	}
-	current, next, proto := inspect(visitor, hID, false)
-	remote, accepted, other := inspect(host, vID, true)
-	if current != a || remote != b || proto != "quic" || other != "quic" || next == nil || accepted == nil || next.request == out.request || accepted.request != next.request {
-		t.Fatal("incorrect new generation")
-	}
-	t.Logf("new QUIC network on original control, bulk body checked, first byte %v", elapsed)
 }

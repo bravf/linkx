@@ -22,7 +22,7 @@ import (
 
 const streamPrefix = "linkx/5/service/"
 
-var clientVersion = "0.34.1"
+var clientVersion = "0.34.3"
 var errControlLost = errors.New("控制通道已断开")
 
 type message struct {
@@ -67,7 +67,7 @@ type link struct {
 	lastAck            int64
 	started            time.Time
 	onlineMS, directMS int64
-	warmTried          bool
+	prewarm            prewarmState
 	drops              uint32
 	lastDrop           string
 	remoteReport       *pathReport
@@ -618,11 +618,7 @@ func (l *link) dial(ctx context.Context, s service, a netip.AddrPort, conn net.C
 		l.report(ctx, s, "reachable")
 		reported = true
 		if conn != nil {
-			l.m.mu.Lock()
-			if l.ctx.Err() == nil {
-				l.m.appendRecord(record{At: time.Now().Unix(), Device: l.name(), Event: "本机访问 · " + s.Name, Recent: recentTag(l.peerID, s.ID)})
-			}
-			l.m.mu.Unlock()
+			l.event("本机访问 · " + s.Name)
 		}
 		return true
 	}

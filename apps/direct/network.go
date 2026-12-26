@@ -129,6 +129,10 @@ func (m *manager) stopNetwork(reason string) {
 		n.closeEntries()
 		for _, l := range m.links {
 			l.health = nil
+			l.outbound.retire(true)
+			if !l.prewarm.yielded {
+				l.prewarm = prewarmState{}
+			}
 		}
 		n.cancel()
 		n.ln.Close()

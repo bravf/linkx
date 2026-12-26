@@ -51,6 +51,8 @@ type demandNetwork struct {
 	startup                 *easytier.Startup
 	established             bool
 	warm                    bool
+	serviceID               string
+	generation              uint64
 	l                       *link
 	host                    bool
 	ctx                     context.Context
@@ -79,6 +81,14 @@ func (n *demandNetwork) retire(notify bool) {
 	if n == nil || *n.slot() != n {
 		return
 	}
+	if !n.host {
+		if n.warm && !n.established {
+			n.l.prewarm.retryAt = time.Now().Add(15 * time.Second)
+		} else {
+			// Never restart a retired live network on the next route refresh.
+			n.l.prewarm.attempts = 2
+		}
+	}
 	*n.slot() = nil
 	n.cancel()
 	if notify && n.l.ctx.Err() == nil {
@@ -92,9 +102,6 @@ func (n *demandNetwork) retire(notify bool) {
 }
 func (l *link) newDemand(host bool, request string) *demandNetwork {
 	ctx, cancel := context.WithCancel(l.ctx)
-	if !host {
-		l.warmTried = true
-	}
 	n := &demandNetwork{offers: make(chan socketOffer, 2), began: time.Now(), l: l, host: host, request: request, ctx: ctx, cancel: cancel, ready: make(chan struct{})}
 	*n.slot() = n
 	return n
@@ -260,15 +267,24 @@ func (n *demandNetwork) run(granted *grant) {
 	done()
 	release := sync.OnceFunc(func() { <-slots })
 	defer release()
+	reason = "原共享授权已变化或同步未就绪"
+	m.mu.Lock()
+	valid := n.current() && l.admitting(time.Now())
 	if n.host {
-		reason = "原共享授权已变化或同步未就绪"
-		m.mu.Lock()
-		if !n.current() || !l.admitting(time.Now()) || granted == nil || granted.ctx.Err() != nil || l.grants[granted.svc.ID] != granted {
-			m.mu.Unlock()
-			return
+		valid = valid && granted != nil && granted.ctx.Err() == nil && l.grants[granted.svc.ID] == granted
+		if valid {
+			l.send(message{Kind: "admit-v1", QUIC: n.useQUIC, ID: n.request, Name: n.name, Key: n.key})
 		}
-		l.send(message{Kind: "admit-v1", QUIC: n.useQUIC, ID: n.request, Name: n.name, Key: n.key})
-		m.mu.Unlock()
+	} else {
+		valid = valid && l.canUse(n.serviceID, n.generation)
+		if valid && n.warm {
+			s, ok := m.network.warmService(l, n.serviceID)
+			valid = ok && s.Generation == n.generation
+		}
+	}
+	m.mu.Unlock()
+	if !valid {
+		return
 	}
 	reason = "启动独立网络失败"
 	ctx, cancel := context.WithTimeout(n.ctx, networkSetup)
@@ -457,7 +473,8 @@ func (n *demandNetwork) monitor(pair easytier.Pair, mux serviceSession) dropReas
 			now := time.Now()
 			if n.current() && n.maintainSeed(now, mux.NumStreams()) {
 				why := "空闲回收"
-				if now.Sub(n.idleSince) < networkIdle {
+				if n.route() == "relay" || now.Sub(n.idleSince) < networkIdle {
+					l.prewarm.yielded = true
 					why = "引导容量紧张，释放空闲网络"
 				}
 				m.log(l.name(), why)
@@ -545,6 +562,9 @@ func (n *demandNetwork) sample(pair easytier.Pair) {
 		}
 		l.m.log(l.name(), map[string]string{"direct": "服务路径 · 直连", "relay": "服务路径 · 云端中继"}[path])
 	}
+	// Do not count a healthy relay's lifetime against the timeout for an
+	// unknown path, or immediately evict a path on transition.
+	n.idleSince = time.Now()
 	n.path.Store(path)
 	n.directSince = time.Time{}
 	if path == "direct" {
@@ -798,7 +818,7 @@ func (n *demandNetwork) maintainSeed(now time.Time, streams int) bool {
 		return false
 	}
 	n.parked = false
-	if !n.host && n.expired(now, streams) {
+	if !n.host && n.expired(now, streams) && n.route() != "relay" {
 		return true
 	}
 	return pressure && !n.host && streams == 0 && n.refs == 0 && now.Sub(n.idleSince) >= 3*time.Second

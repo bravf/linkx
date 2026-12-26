@@ -8,6 +8,8 @@ stage=$(mktemp -d "$PWD/target/fabric.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 (cd cloud && go vet ./... && go test ./... && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$stage/" ./cmd/linkx-discovery ./cmd/linkx-seed)
 python3 scripts/prepare-desktop-site.py
+version=$(python3 -c 'import json; print(json.load(open("apps/desktop/src-tauri/tauri.conf.json"))["version"])')
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 COPYFILE_DISABLE=1 tar -czf "$stage/site.tgz" -C site index.html site.css guide.html guide.css downloads/SHA256SUMS.txt downloads/README.txt downloads/LinkX-macOS-arm64.dmg downloads/LinkX-macOS-arm64.zip downloads/LinkX-Windows-x64-Setup.exe downloads/LinkX-EasyTier-source.tar.gz
 (cd "$stage" && shasum -a256 linkx-discovery linkx-seed site.tgz > manifest)
 tmp=$(ssh -T "${opts[@]}" "$server" 'mktemp -d /tmp/linkx-cloud.XXXXXXXX')
@@ -15,7 +17,7 @@ tmp=$(ssh -T "${opts[@]}" "$server" 'mktemp -d /tmp/linkx-cloud.XXXXXXXX')
 scp -q "${opts[@]}" "$stage"/* "$server:$tmp/"
 core=${LINKX_REMOTE_CORE:-/usr/local/bin/linkx-easytier-core}
 [[ $core =~ ^/(tmp/linkx-[a-zA-Z0-9-]+/core-shared|usr/local/bin/linkx-easytier-core)$ ]]
-ssh -T "${opts[@]}" "$server" bash -s -- "$tmp" "$core" <<'REMOTE'
+ssh -T "${opts[@]}" "$server" bash -s -- "$tmp" "$core" "$version" <<'REMOTE'
 set -Eeuo pipefail
 upload=$1
 trap 'rm -rf "$upload"' EXIT
@@ -38,7 +40,7 @@ tar -xzf "$upload/site.tgz" -C "$release/site" --no-same-owner
 find "$release/site" -type f -exec chmod 0644 {} +
 chmod 755 "$release/site/downloads"
 (cd "$release/site/downloads" && sha256sum -c SHA256SUMS.txt)
-grep -q 'LINKX · 0.34.1' "$release/site/index.html"
+grep -Fq "LINKX · $3 测试版" "$release/site/index.html"
 unit=/etc/systemd/system/linkx-seed.service
 drop=/etc/systemd/system/linkx-discovery.service.d/31-fabric.conf
 files=("$cfg" "$unit" "$drop" /usr/local/bin/linkx-{seed,discovery,easytier-core})
